@@ -97,6 +97,8 @@ export default function Profile() {
   const [verifyingLocation, setVerifyingLocation] = useState(false);
   const [visibilityError, setVisibilityError] = useState("");
   const [exchangeAreas, setExchangeAreas] = useState([]);
+  // Public discovery opt-out (User.community_visible). Absent means listed.
+  const [communityVisible, setCommunityVisible] = useState(true);
 
   useEffect(() => {
     base44.auth.me().then(async userData => {
@@ -121,6 +123,7 @@ export default function Profile() {
       }
       setLocationFields(parseLocationString(userData.location || ""));
       setExchangeAreas(Array.isArray(userData.exchange_areas) ? userData.exchange_areas : []);
+      setCommunityVisible(userData.community_visible !== false);
       // Parse availability into days/times
       if (userData.availability) {
         const parts = userData.availability.split(' | ');
@@ -214,6 +217,19 @@ export default function Profile() {
       invalidateBlocked();
     } catch (error) {
       toast.error(t("profile.toast_unblock_fail"));
+    }
+  };
+
+  // Public discovery opt-out saves immediately — hiding yourself must not
+  // depend on completing the rest of the profile form.
+  const handleCommunityVisibility = async (next) => {
+    setCommunityVisible(next);
+    try {
+      await base44.auth.updateMe({ community_visible: next });
+      setUser((prev) => (prev ? { ...prev, community_visible: next } : prev));
+    } catch (error) {
+      setCommunityVisible(!next);
+      toast.error(t("profile.community_visible_error"));
     }
   };
 
@@ -731,6 +747,21 @@ export default function Profile() {
               </CardHeader>
               <CardContent className="p-6">
                 <div className="space-y-4">
+                  <div className="flex items-center justify-between p-4 bg-gray-50 rounded-lg">
+                    <div>
+                      <p className="font-medium text-gray-900">{t("profile.community_visible")}</p>
+                      <p className="text-sm text-gray-500">{t("profile.community_visible_sub")}</p>
+                    </div>
+                    <div className="flex items-center">
+                      <input
+                        type="checkbox"
+                        checked={communityVisible}
+                        onChange={(e) => handleCommunityVisibility(e.target.checked)}
+                        className="w-5 h-5 text-orange-600 rounded focus:ring-orange-500"
+                      />
+                    </div>
+                  </div>
+
                   <div className="flex items-center justify-between p-4 bg-gray-50 rounded-lg">
                     <div>
                       <p className="font-medium text-gray-900">{t("profile.offer_services")}</p>

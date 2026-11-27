@@ -93,6 +93,11 @@
       "default": false,
       "description": "Whether user has completed their profile setup"
     },
+    "community_visible": {
+      "type": "boolean",
+      "default": true,
+      "description": "Public discovery opt-out for the Meet Your Community directory. Absent or true means the member is listed; false hides them. Independent of the Worker 'Offer Services' setting."
+    },
     "karma_points": {
       "type": "integer",
       "default": 0,
