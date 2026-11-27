@@ -49,12 +49,10 @@ export default function CommunityMemberCard({ member }) {
                 {displayName(member.full_name)}
               </h3>
 
-              {member.location && (
-                <span className="flex items-center gap-1 truncate text-sm text-gray-600 mt-1">
-                  <MapPin className="w-3 h-3 flex-shrink-0" />
-                  {member.location}
-                </span>
-              )}
+              <span className="flex items-center gap-1 truncate text-sm text-gray-600 mt-1">
+                <MapPin className="w-3 h-3 flex-shrink-0" />
+                {member.location || t("pub.location_unavailable")}
+              </span>
 
               <div className="mt-1">
                 <LocationCheckedBadge userId={member.user_id} className="text-[10px] px-1.5 py-0" />

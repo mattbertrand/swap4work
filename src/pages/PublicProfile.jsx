@@ -9,6 +9,7 @@ import { parseSkills } from "@/lib/skills";
 import { skillLabel } from '@/i18n/skillLabels';
 import { formatDate } from '@/i18n/formatters';
 import { formatPublicLocation } from "@/lib/location";
+import { fetchMemberPublicLocation } from "@/lib/memberLocation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -156,6 +157,14 @@ export default function PublicProfile() {
       const users = await base44.entities.User.filter({ id: resolvedUserId });
       return users[0];
     },
+    enabled: !!resolvedUserId
+  });
+
+  // The member's location exactly as the community directory resolves it, so
+  // both surfaces always agree. Null means the profile has no valid location.
+  const { data: memberPublicLocation } = useQuery({
+    queryKey: ['memberPublicLocation', resolvedUserId],
+    queryFn: () => fetchMemberPublicLocation(resolvedUserId),
     enabled: !!resolvedUserId
   });
 
@@ -329,7 +338,7 @@ export default function PublicProfile() {
                 <h1 className="text-2xl font-bold text-gray-900 mb-1">{displayName(userProfile.full_name)}</h1>
                 <div className="flex justify-center items-center gap-1 text-gray-500 mb-4 text-sm">
                   <MapPin className="w-3 h-3" />
-                  {formatPublicLocation(userProfile.location) || t("pub.location_unavailable")}
+                  {memberPublicLocation || formatPublicLocation(userProfile.location) || t("pub.location_unavailable")}
                 </div>
                 <div className="flex justify-center mb-4 -mt-2">
                   <LocationCheckedBadge userId={resolvedUserId} />
