@@ -8,7 +8,13 @@
         "en",
         "es"
       ],
-      "description": "Preferred interface language (English or Spanish)"
+      "default": "en",
+      "description": "Persisted interface language: 'en' = English, 'es' = Spanish. Set to 'en' when the account is created and updated whenever the member switches language."
+    },
+    "last_login_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC timestamp of the member's most recent successful login. Written only by the server-side login recorder; null until the first successful login."
     },
     "phone": {
       "type": "string",

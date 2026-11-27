@@ -24,6 +24,17 @@ import { Input } from "@/components/ui/input";
 import DeleteUserDialog from "@/components/admin/DeleteUserDialog";
 import SuspendUserDialog from "@/components/admin/SuspendUserDialog";
 
+// Admin-only helpers: language label and a readable last-login time.
+const languageLabel = (code) =>
+  code === "es" ? "Spanish (ES)" : code === "en" ? "English (EN)" : "Not set";
+
+function lastLoginLabel(value) {
+  if (!value) return "Never";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Unknown";
+  return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
 export default function AdminUserManagement() {
   const [user, setUser] = useState(null);
   const [search, setSearch] = useState("");
@@ -203,6 +214,12 @@ export default function AdminUserManagement() {
                           <p className="text-xs text-gray-400 mt-1">
                             Karma: {selectedUser.karma_points || 0} · Completed trades:{" "}
                             {selectedUser.completed_trades || 0} · Rating: {selectedUser.rating || 0}
+                          </p>
+                          <p className="text-xs text-gray-400 mt-1">
+                            Language: {languageLabel(selectedUser.language)} · Last login:{" "}
+                            <span title={`${selectedUser.last_login_at || "—"} (UTC)`}>
+                              {lastLoginLabel(selectedUser.last_login_at)}
+                            </span>
                           </p>
                         </div>
                       </div>

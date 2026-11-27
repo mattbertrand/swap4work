@@ -1,0 +1,41 @@
+{
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "default_language_at_signup",
+      "version": "1.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "set_english": {
+          "call": "calculate_field",
+          "with": {
+            "field": "response",
+            "value": {
+              "allow": true,
+              "app_user_fields": {
+                "language": "en"
+              }
+            }
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "Default to English",
+            "description": "Stores language = en on the new account"
+          }
+        }
+      }
+    ]
+  },
+  "name": "Default Language At Signup",
+  "description": "Gives every new account English ('en') as its persisted language preference, before the account is created.",
+  "trigger": {
+    "condition": null,
+    "config": {
+      "trigger_type": "hook",
+      "events": [],
+      "hook_type": "auth_before_signup"
+    }
+  }
+}

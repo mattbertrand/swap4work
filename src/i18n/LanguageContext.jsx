@@ -31,9 +31,15 @@ export function LanguageProvider({ user, children }) {
     if (!user) { loadedUser.current = null; return; }
     if (loadedUser.current === user.id) return;
     loadedUser.current = user.id;
-    const pref = ['en', 'es'].includes(user.language) ? user.language : readStoredLang();
+    const saved = ['en', 'es'].includes(user.language);
+    const pref = saved ? user.language : readStoredLang();
     setLangState(pref);
     try { localStorage.setItem(STORAGE_KEY, pref); } catch { /* storage unavailable */ }
+    // Accounts created before the preference was stored get one now, so the
+    // record and the interface can never disagree.
+    if (!saved) {
+      base44.auth.updateMe({ language: pref }).catch(() => setSaveError(true));
+    }
   }, [user?.id, user?.language]);
 
   useEffect(() => {

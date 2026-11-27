@@ -1,0 +1,42 @@
+{
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "record_last_login",
+      "version": "1.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "stamp_login": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "recordLastLogin",
+            "args": {
+              "user_id": "${ .trigger.user_id }",
+              "auth_method": "${ .trigger.auth_method }",
+              "event_type": "${ .trigger.event_type }"
+            }
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "Record last login",
+            "description": "Writes the current UTC time to the member record"
+          }
+        }
+      }
+    ]
+  },
+  "name": "Record Last Login",
+  "description": "Stamps last_login_at (UTC) whenever a member signs up or logs in successfully. Fires only on real authentication events, never on page loads or session restores.",
+  "trigger": {
+    "condition": null,
+    "config": {
+      "trigger_type": "app_user_auth",
+      "events": [
+        "signup",
+        "login"
+      ]
+    }
+  }
+}
