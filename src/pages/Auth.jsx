@@ -125,7 +125,7 @@ export default function Auth() {
             initialEmail={loginPrefillEmail}
             onLoggedIn={redirectAfterLogin}
             onUnverified={handleUnverifiedLogin}
-            onSwitchToSignUp={() => switchMode("signup")}
+            onSwitchToSignUp={() => switchMode("signup", { focusForm: true })}
             returnPath={nextPath}
           />
         )}
@@ -151,7 +151,7 @@ export default function Auth() {
           <LogInForm
             onLoggedIn={redirectAfterLogin}
             onUnverified={handleUnverifiedLogin}
-            onSwitchToSignUp={() => switchMode("signup")}
+            onSwitchToSignUp={() => switchMode("signup", { focusForm: true })}
             returnPath={nextPath}
           />
         )}
