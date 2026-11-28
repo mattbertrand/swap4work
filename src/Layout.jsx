@@ -43,6 +43,7 @@ import GuestBanner from "@/components/auth/GuestBanner";
 import { useAuth } from "@/lib/AuthContext";
 import { useLanguage } from "@/i18n/LanguageContext";
 import LanguageSelector from "@/components/i18n/LanguageSelector";
+import MobileSidebarAutoClose from "@/components/layout/MobileSidebarAutoClose";
 
 export default function Layout({ children, currentPageName }) {
   const location = useLocation();
@@ -139,6 +140,7 @@ export default function Layout({ children, currentPageName }) {
 
   return (
     <SidebarProvider>
+      <MobileSidebarAutoClose />
       <div className="min-h-screen flex w-full bg-gradient-to-br from-orange-50 via-amber-50 to-yellow-50">
         <Sidebar className="border-r border-orange-100">
           <SidebarHeader className="border-b border-orange-100 p-6">

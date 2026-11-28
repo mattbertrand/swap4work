@@ -148,6 +148,22 @@ button:focus-visible {
 
 
 
+/* Mobile navigation drawer: a snappier slide than the default sheet timing,
+   and no sliding at all for visitors who ask for reduced motion. */
+[data-mobile="true"][data-state="open"] {
+  animation-duration: 240ms;
+}
+[data-mobile="true"][data-state="closed"] {
+  animation-duration: 180ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-mobile="true"] {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
