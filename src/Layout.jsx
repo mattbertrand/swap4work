@@ -231,7 +231,7 @@ export default function Layout({ children, currentPageName }) {
               </DropdownMenu> :
 
             <Button
-              onClick={() => navigate(authLoginUrl(window.location.pathname + window.location.search))}
+              onClick={() => navigate(authLoginUrl(window.location.pathname + window.location.search, "login"))}
               className="w-full bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700">
               
                 {t("nav.sign_in")}

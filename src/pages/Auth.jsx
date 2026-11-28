@@ -1,9 +1,9 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams, useLocation } from "react-router-dom";
 import { createPageUrl } from "@/utils";
 import { base44 } from "@/api/base44Client";
 import { sanitizeNextPath } from "@/lib/authNavigation";
-import { focusSignupForm, SIGNUP_FORM_ID } from "@/lib/signupFocus";
+import { focusSignupForm, focusLoginForm, SIGNUP_FORM_ID, LOGIN_FORM_ID } from "@/lib/signupFocus";
 import { useLanguage } from "@/i18n/LanguageContext";
 import LanguageSelector from "@/components/i18n/LanguageSelector";
 import SignUpForm from "@/components/auth/SignUpForm";
@@ -28,22 +28,26 @@ export default function Auth() {
   const [loginNotice, setLoginNotice] = useState("");
   const [loginPrefillEmail, setLoginPrefillEmail] = useState("");
 
-  // "Create Free Account" from the guest banner links here with focus=signup.
-  // Switch to the signup form and bring it into view — on mobile the form sits
-  // well below the banner, so without this the button looked broken.
-  const focusHandled = useRef(false);
+  // Arriving with focus=signup or focus=login (guest banner "Create Free
+  // Account", sidebar "Sign in") switches to that form and brings it into view —
+  // on mobile the form sits well below the banner, so without this the button
+  // looked broken. Keyed on the navigation so a repeat click still focuses it.
+  const location = useLocation();
+  const focusedFor = useRef(null);
   useEffect(() => {
-    if (searchParams.get("focus") !== "signup" || focusHandled.current) return;
-    focusHandled.current = true;
-    setMode("signup");
-    window.setTimeout(() => focusSignupForm(), 120);
+    const focus = searchParams.get("focus");
+    if (focus !== "signup" && focus !== "login") return;
+    if (focusedFor.current === location.key) return;
+    focusedFor.current = location.key;
+    setMode(focus);
+    window.setTimeout(() => (focus === "signup" ? focusSignupForm() : focusLoginForm()), 120);
 
-    // Drop the flag so it can never re-force signup mode later (e.g. when the
-    // user taps "Log in" at the bottom of the form).
+    // Drop the flag so it can never re-force this mode later (e.g. when the
+    // user taps the switch link at the bottom of the form).
     const next = new URLSearchParams(searchParams);
     next.delete("focus");
     setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+  }, [searchParams, setSearchParams, location.key]);
 
   const switchMode = (next, opts = {}) => {
     setMode(next);
@@ -56,6 +60,11 @@ export default function Auth() {
       },
       { replace: true }
     );
+    // Same treatment as arriving with focus=login: reveal the form that was
+    // just switched to, so the change is obvious on a long page.
+    if (opts.focusForm) {
+      window.setTimeout(() => (next === "signup" ? focusSignupForm() : focusLoginForm()), 120);
+    }
   };
 
   const redirectAfterLogin = () => {
@@ -99,13 +108,13 @@ export default function Auth() {
       </div>
 
       <div
-        id={mode === "signup" ? SIGNUP_FORM_ID : undefined}
+        id={mode === "signup" ? SIGNUP_FORM_ID : mode === "login" ? LOGIN_FORM_ID : undefined}
         className="scroll-mt-24 bg-white rounded-3xl shadow-xl border border-orange-100 p-6 md:p-8 transition-shadow"
       >
         {mode === "signup" && (
           <SignUpForm
             onRegistered={handleRegistered}
-            onSwitchToLogin={() => switchMode("login", { prefillEmail: loginPrefillEmail })}
+            onSwitchToLogin={() => switchMode("login", { prefillEmail: loginPrefillEmail, focusForm: true })}
             returnPath={nextPath}
           />
         )}
@@ -134,7 +143,7 @@ export default function Auth() {
             password={pending.password}
             onEmailRegistered={handleEmailRegistered}
             onCancel={() => switchMode("verify")}
-            onSwitchToLogin={() => switchMode("login", { prefillEmail: loginPrefillEmail })}
+            onSwitchToLogin={() => switchMode("login", { prefillEmail: loginPrefillEmail, focusForm: true })}
           />
         )}
 

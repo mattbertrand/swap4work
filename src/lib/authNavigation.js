@@ -9,13 +9,18 @@ export function sanitizeNextPath(path) {
   return path;
 }
 
-export function authUrl(mode, nextPath) {
+/**
+ * `focus` asks the auth page to bring that form into view and highlight it
+ * (see signupFocus.js) — used when a button elsewhere sends the visitor there.
+ */
+export function authUrl(mode, nextPath, focus) {
   const params = new URLSearchParams();
   params.set("mode", mode);
   const next = sanitizeNextPath(nextPath);
   if (next) params.set("next", next);
+  if (focus) params.set("focus", focus);
   return `/auth?${params.toString()}`;
 }
 
-export const authLoginUrl = (nextPath) => authUrl("login", nextPath);
-export const authSignupUrl = (nextPath) => authUrl("signup", nextPath);
+export const authLoginUrl = (nextPath, focus) => authUrl("login", nextPath, focus);
+export const authSignupUrl = (nextPath, focus) => authUrl("signup", nextPath, focus);

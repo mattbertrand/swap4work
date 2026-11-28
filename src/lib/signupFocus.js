@@ -1,17 +1,19 @@
-// Brings the registration form into view when the guest banner's
-// "Create Free Account" button is used — on the signup page itself the banner
-// CTA used to navigate to the URL the user was already on, so nothing appeared
-// to happen (most noticeable on mobile, where the form sits far below).
+// Brings the signup or login form into view when something else points the
+// visitor at it: the guest banner's "Create Free Account" button, the signup
+// form's "Sign in" link, and the sidebar's "Sign in" button. On mobile these
+// forms sit well below the banner/header, so without this the click looked
+// like nothing had happened.
 
 export const SIGNUP_FORM_ID = "signup-form";
+export const LOGIN_FORM_ID = "login-form";
 
 // Temporary, accessible highlight — removed again after a moment.
 const HIGHLIGHT_CLASSES = ["ring-4", "ring-orange-300", "ring-offset-2", "ring-offset-orange-50"];
 
 let highlightTimer = null;
 
-export function focusSignupForm() {
-  const el = document.getElementById(SIGNUP_FORM_ID);
+function focusForm(formId) {
+  const el = document.getElementById(formId);
   if (!el) return false;
 
   const reduceMotion =
@@ -33,4 +35,12 @@ export function focusSignupForm() {
   }, 1800);
 
   return true;
+}
+
+export function focusSignupForm() {
+  return focusForm(SIGNUP_FORM_ID);
+}
+
+export function focusLoginForm() {
+  return focusForm(LOGIN_FORM_ID);
 }
