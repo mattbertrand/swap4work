@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { UserPlus, X, Zap, Star, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { authSignupUrl, authLoginUrl } from "@/lib/authNavigation";
-import { focusSignupForm } from "@/lib/signupFocus";
+import { focusSignupForm, focusLoginForm } from "@/lib/signupFocus";
 import { useLanguage } from "@/i18n/LanguageContext";
 
 export default function GuestBanner() {
@@ -24,6 +24,20 @@ export default function GuestBanner() {
     // Don't bounce back to the auth page after signing up.
     const next = onAuthPage ? null : window.location.pathname + window.location.search;
     navigate(`${authSignupUrl(next)}&focus=signup`);
+  };
+
+  // Same problem as the CTA above: from the auth page this link pointed at the
+  // URL the visitor was already on, so tapping it appeared to do nothing.
+  const handleSignIn = () => {
+    const params = new URLSearchParams(window.location.search);
+    const onAuthPage = window.location.pathname.toLowerCase() === "/auth";
+
+    if (onAuthPage && params.get("mode") === "login") {
+      focusLoginForm();
+      return;
+    }
+    const next = onAuthPage ? null : window.location.pathname + window.location.search;
+    navigate(authLoginUrl(next, "login"));
   };
 
   if (dismissed) return null;
@@ -80,7 +94,7 @@ export default function GuestBanner() {
             {t("common.create_free_account")}
           </Button>
           <button
-            onClick={() => navigate(authLoginUrl(window.location.pathname + window.location.search))}
+            onClick={handleSignIn}
             className="text-orange-100 hover:text-white text-sm underline underline-offset-2 transition-colors"
           >
             {t("common.already_have_account")}
