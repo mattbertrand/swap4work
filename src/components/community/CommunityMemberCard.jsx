@@ -23,7 +23,7 @@ export default function CommunityMemberCard({ member }) {
 
   const profileUrl = `${createPageUrl("PublicProfile")}?userId=${encodeURIComponent(
     member.user_id
-  )}&name=${encodeURIComponent(displayName(member.full_name || ""))}`;
+  )}&name=${encodeURIComponent(displayName(member.display_name))}`;
 
   return (
     <Link to={profileUrl} className="block h-full">
@@ -33,20 +33,20 @@ export default function CommunityMemberCard({ member }) {
             {member.photo_url ? (
               <img
                 src={member.photo_url}
-                alt={displayName(member.full_name)}
+                alt={displayName(member.display_name)}
                 className="w-16 h-16 rounded-full object-cover border-2 border-blue-200"
               />
             ) : (
               <div className="w-16 h-16 rounded-full bg-gradient-to-br from-blue-400 to-cyan-500 flex items-center justify-center flex-shrink-0">
                 <span className="text-white text-xl font-bold">
-                  {member.full_name?.[0]?.toUpperCase()}
+                  {member.display_name?.[0]?.toUpperCase()}
                 </span>
               </div>
             )}
 
             <div className="flex-1 min-w-0">
               <h3 className="font-bold text-lg text-gray-900 truncate">
-                {displayName(member.full_name)}
+                {displayName(member.display_name)}
               </h3>
 
               <span className="flex items-center gap-1 truncate text-sm text-gray-600 mt-1">

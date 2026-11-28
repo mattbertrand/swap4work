@@ -44,6 +44,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { useLanguage } from "@/i18n/LanguageContext";
 import LanguageSelector from "@/components/i18n/LanguageSelector";
 import MobileSidebarAutoClose from "@/components/layout/MobileSidebarAutoClose";
+import DisplayNameGate from "@/components/onboarding/DisplayNameGate";
 
 export default function Layout({ children, currentPageName }) {
   const location = useLocation();
@@ -141,6 +142,7 @@ export default function Layout({ children, currentPageName }) {
   return (
     <SidebarProvider>
       <MobileSidebarAutoClose />
+      <DisplayNameGate />
       <div className="min-h-screen flex w-full bg-gradient-to-br from-orange-50 via-amber-50 to-yellow-50">
         <Sidebar className="border-r border-orange-100">
           <SidebarHeader className="border-b border-orange-100 p-6">
@@ -205,7 +207,7 @@ export default function Layout({ children, currentPageName }) {
                       </div>
                   }
                     <div className="flex-1 min-w-0 text-left">
-                      <p className="font-medium text-gray-900 text-sm truncate">{displayName(user.full_name)}</p>
+                      <p className="font-medium text-gray-900 text-sm truncate">{displayName(user.display_name || user.full_name)}</p>
                       <p className="text-xs text-gray-500 truncate">{user.email}</p>
                     </div>
                   </button>

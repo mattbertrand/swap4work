@@ -1,5 +1,6 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.54';
 import { publicLocation, roundedMiles } from '../../shared/communityDirectory.ts';
+import { resolveDisplayName } from '../../shared/displayName.ts';
 
 // Public member directory for the "Meet Your Community" page.
 //
@@ -34,8 +35,11 @@ export default async function (req) {
     const members = [];
 
     for (const u of users) {
-      const fullName = String(u.full_name || '').trim();
-      if (!fullName) continue;
+      // The one public name the member chose (User.display_name). Members who
+      // have not chosen one yet are left out rather than shown under an
+      // email-derived or provider name.
+      const displayName = resolveDisplayName(u, workerByUser.get(u.id));
+      if (!displayName) continue;
 
       // Removed, banned, suspended, disabled or unverified accounts are never
       // listed. An expired suspension no longer excludes a member.
@@ -71,7 +75,7 @@ export default async function (req) {
 
       members.push({
         user_id: u.id,
-        full_name: fullName,
+        display_name: displayName,
         photo_url: worker?.photo_url || u.photo_url || null,
         location: publicLocation(worker?.location || u.location),
         bio: String(worker?.bio || u.bio || '').trim(),

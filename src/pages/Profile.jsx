@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
-import { displayName } from "@/lib/names";
+import { displayName, sanitizeDisplayName, suggestDisplayName } from "@/lib/names";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -76,6 +76,7 @@ export default function Profile() {
   const [isEditing, setIsEditing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [formData, setFormData] = useState({
+    display_name: "",
     full_name: "",
     phone: "",
     location: "",
@@ -104,6 +105,7 @@ export default function Profile() {
     base44.auth.me().then(async userData => {
       setUser(userData);
       setFormData({
+        display_name: userData.display_name || suggestDisplayName(userData),
         full_name: userData.full_name || "",
         phone: userData.phone || "",
         location: userData.location || "",
@@ -269,7 +271,7 @@ export default function Profile() {
           user_id: user.id,
           ...data,
           // Sync basic info — store only the canonical public "City, ST"
-          full_name: formData.full_name,
+          full_name: formData.display_name || formData.full_name,
           location: formatPublicLocation(data.location || formData.location) || "",
           latitude: data.latitude ?? formData.latitude,
           longitude: data.longitude ?? formData.longitude,
@@ -300,6 +302,13 @@ export default function Profile() {
       return;
     }
     setVisibilityError("");
+
+    // --- Public display name: the one name other members see everywhere ---
+    const cleanName = sanitizeDisplayName(formData.display_name);
+    if (!cleanName) {
+      toast.error(t("displayname.err_empty"));
+      return;
+    }
 
     // --- Required location validation (City, ZIP, State; street optional) ---
     const locErrors = {};
@@ -351,8 +360,21 @@ export default function Profile() {
     const profileComplete = !!(locationString && normalizedPhone && locationFields.city && locationFields.state && locationFields.zip);
     const availabilityString = [selectedDays.join(', '), selectedTimes.join(', ')].filter(Boolean).join(' | ');
 
+    // The public name is saved first: the server also refreshes every place the
+    // old name was copied to (listings, negotiations, agreements, reviews).
+    if (cleanName !== (user.display_name || "")) {
+      try {
+        await base44.functions.invoke("setDisplayName", { display_name: cleanName });
+        toast.success(t("displayname.saved"));
+      } catch (nameError) {
+        toast.error(t("displayname.err_generic"));
+        return;
+      }
+    }
+
     await updateProfileMutation.mutateAsync({
       ...formData,
+      display_name: cleanName,
       location: locationString,
       latitude: formData.latitude ?? (geo.status === "valid" ? geo.latitude : null),
       longitude: formData.longitude ?? (geo.status === "valid" ? geo.longitude : null),
@@ -367,7 +389,7 @@ export default function Profile() {
       await updateWorkerMutation.mutateAsync({
         ...workerData,
         availability: availabilityString,
-        full_name: formData.full_name,
+        full_name: cleanName,
         location: locationString,
         latitude: formData.latitude ?? (geo.status === "valid" ? geo.latitude : null),
         longitude: formData.longitude ?? (geo.status === "valid" ? geo.longitude : null),
@@ -383,6 +405,7 @@ export default function Profile() {
   const handleCancelEdit = () => {
     if (user) {
       setFormData({
+        display_name: user.display_name || suggestDisplayName(user),
         full_name: user.full_name || "",
         phone: user.phone || "",
         location: user.location || "",
@@ -474,7 +497,7 @@ export default function Profile() {
                   </label>
                 </div>
 
-                <h2 className="text-2xl font-bold text-gray-900 mb-1">{displayName(user.full_name)}</h2>
+                <h2 className="text-2xl font-bold text-gray-900 mb-1">{displayName(user.display_name || user.full_name)}</h2>
                 <p className="text-gray-500 text-sm mb-4">{user.email}</p>
 
                 <div className="flex justify-center gap-2 mb-4">
@@ -577,14 +600,16 @@ export default function Profile() {
               <CardContent className="p-6">
                 <div className="space-y-4">
                   <div>
-                    <Label htmlFor="full_name">{t("profile.full_name")}</Label>
+                    <Label htmlFor="display_name">{t("profile.display_name")}</Label>
                     <Input
-                      id="full_name"
-                      value={formData.full_name}
-                      onChange={(e) => setFormData({...formData, full_name: e.target.value})}
+                      id="display_name"
+                      value={formData.display_name}
+                      onChange={(e) => setFormData({...formData, display_name: e.target.value})}
                       disabled={!isEditing}
+                      maxLength={40}
                       className="mt-2"
                     />
+                    <p className="text-xs text-gray-500 mt-1">{t("profile.display_name_hint")}</p>
                   </div>
 
                   <div>

@@ -53,7 +53,7 @@ export default function BrowseUsers() {
 
   const filteredMembers = useMemo(() => {
     let list = members.filter((member) => {
-      if (!member.full_name) return false;
+      if (!member.display_name) return false;
 
       // Hide own profile
       if (user && member.user_id === user.id) return false;
@@ -63,7 +63,7 @@ export default function BrowseUsers() {
 
       // Search across the fields the card actually shows
       if (searchTerm) {
-        const haystack = [member.full_name, member.bio, member.skills]
+        const haystack = [member.display_name, member.bio, member.skills]
           .filter(Boolean)
           .join(" ")
           .toLowerCase();

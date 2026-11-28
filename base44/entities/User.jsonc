@@ -2,6 +2,10 @@
   "name": "User",
   "type": "object",
   "properties": {
+    "display_name": {
+      "type": "string",
+      "description": "AUTHORITATIVE public name: the one name other members see everywhere (directory, home, listings, negotiations, agreements, notifications, reviews). Chosen by the member, shown exactly as entered, never derived from email or provider data once set. Written only by the setDisplayName function, which also refreshes every copied name."
+    },
     "language": {
       "type": "string",
       "enum": [

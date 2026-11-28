@@ -5,6 +5,13 @@ import { createAxiosClient } from '@base44/sdk/dist/utils/axios-client';
 
 const AuthContext = createContext();
 
+// The member's chosen public name (User.display_name) travels as the session's
+// name, so every screen that shows the signed-in member — and every record they
+// create, which copies their name in — uses the same name they see. The
+// authoritative field itself is still read as `display_name`.
+const withPublicName = (record) =>
+  record ? { ...record, full_name: record.display_name || record.full_name } : record;
+
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -114,7 +121,7 @@ export const AuthProvider = ({ children }) => {
         return;
       }
 
-      setUser(currentUser);
+      setUser(withPublicName(currentUser));
       setIsAuthenticated(true);
       setIsLoadingAuth(false);
     } catch (error) {
@@ -151,7 +158,7 @@ export const AuthProvider = ({ children }) => {
   const refreshUser = async () => {
     try {
       const currentUser = await base44.auth.me();
-      setUser(currentUser);
+      setUser(withPublicName(currentUser));
       setIsAuthenticated(true);
     } catch (error) {
       // Keep the last known session state

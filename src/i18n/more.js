@@ -4,6 +4,17 @@
 export const moreEn = {
   // Shared
   "common.optional": "(optional)",
+  // Display name (the one public name a member chooses)
+  "displayname.title": "What should we call you on Swap4Work?",
+  "displayname.sub": "Choose the name you'd like other members to see. You can use your first name, a nickname, or another name you're comfortable sharing.",
+  "displayname.label": "Display Name",
+  "displayname.placeholder": "Matt, Maggy B., Nath, GardeningGuy",
+  "displayname.hint": "You can change this anytime in your profile settings.",
+  "displayname.save": "Continue",
+  "displayname.saving": "Saving...",
+  "displayname.err_empty": "Please choose a display name.",
+  "displayname.err_generic": "We couldn't save your display name. Please try again.",
+  "displayname.saved": "Display name updated.",
   "common.loading": "Loading...",
 
   // Categories (values stored on records stay in English; only labels translate)
@@ -219,6 +230,8 @@ export const moreEn = {
   "profile.verifying_location": "Verifying location...",
   "profile.save_changes": "Save Changes",
   "profile.full_name": "Full Name",
+  "profile.display_name": "Display Name",
+  "profile.display_name_hint": "This is the name other members see throughout Swap4Work.",
   "profile.primary_location": "Primary location",
   "profile.self_reported": "(self-reported)",
   "profile.interested_in": "I'm interested in",
@@ -436,6 +449,17 @@ export const moreEn = {
 export const moreEs = {
   // Compartido
   "common.optional": "(opcional)",
+  // Nombre público (el nombre que elige el miembro)
+  "displayname.title": "¿Cómo te llamamos en Swap4Work?",
+  "displayname.sub": "Elige el nombre que quieres que vean los demás miembros. Puedes usar tu nombre, un apodo u otro nombre con el que te sientas cómodo.",
+  "displayname.label": "Nombre visible",
+  "displayname.placeholder": "Matt, Maggy B., Nath, GardeningGuy",
+  "displayname.hint": "Puedes cambiarlo cuando quieras en la configuración de tu perfil.",
+  "displayname.save": "Continuar",
+  "displayname.saving": "Guardando...",
+  "displayname.err_empty": "Elige un nombre visible.",
+  "displayname.err_generic": "No pudimos guardar tu nombre visible. Inténtalo de nuevo.",
+  "displayname.saved": "Nombre visible actualizado.",
   "common.loading": "Cargando...",
 
   // Categorías
@@ -651,6 +675,8 @@ export const moreEs = {
   "profile.verifying_location": "Verificando ubicación...",
   "profile.save_changes": "Guardar cambios",
   "profile.full_name": "Nombre completo",
+  "profile.display_name": "Nombre visible",
+  "profile.display_name_hint": "Este es el nombre que ven los demás miembros en Swap4Work.",
   "profile.primary_location": "Ubicación principal",
   "profile.self_reported": "(autodeclarada)",
   "profile.interested_in": "Me interesa",
