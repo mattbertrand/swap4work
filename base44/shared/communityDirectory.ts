@@ -43,3 +43,22 @@ export function roundedMiles(from: any, to: any) {
   if (!Number.isFinite(to.latitude) || !Number.isFinite(to.longitude)) return null;
   return Math.round(distanceMiles(from, to) * 10) / 10;
 }
+
+/**
+ * Whether a member may appear on the public community surfaces: not removed,
+ * banned, currently suspended, disabled, unverified or opted out. An expired
+ * suspension no longer excludes a member.
+ */
+export function isListableMember(user: any, { deleted = false, now = Date.now() } = {}) {
+  if (!user) return false;
+  if (deleted) return false;
+  if (user.is_banned === true) return false;
+  if (user.is_suspended === true) {
+    const until = user.suspension_end_date ? Date.parse(user.suspension_end_date) : NaN;
+    if (!Number.isFinite(until) || until > now) return false;
+  }
+  if (user.disabled === true) return false;
+  if (user.is_verified === false) return false;
+  if (user.community_visible === false) return false;
+  return true;
+}

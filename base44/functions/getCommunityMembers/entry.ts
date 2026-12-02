@@ -1,5 +1,5 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.54';
-import { publicLocation, roundedMiles } from '../../shared/communityDirectory.ts';
+import { publicLocation, roundedMiles, isListableMember } from '../../shared/communityDirectory.ts';
 import { resolveDisplayName } from '../../shared/displayName.ts';
 
 // Public member directory for the "Meet Your Community" page.
@@ -41,19 +41,9 @@ export default async function (req) {
       const displayName = resolveDisplayName(u, workerByUser.get(u.id));
       if (!displayName) continue;
 
-      // Removed, banned, suspended, disabled or unverified accounts are never
-      // listed. An expired suspension no longer excludes a member.
-      if (deletedIds.has(u.id)) continue;
-      if (u.is_banned === true) continue;
-      if (u.is_suspended === true) {
-        const until = u.suspension_end_date ? Date.parse(u.suspension_end_date) : NaN;
-        if (!Number.isFinite(until) || until > now) continue;
-      }
-      if (u.disabled === true) continue;
-      if (u.is_verified === false) continue;
-
-      // Explicit opt-out (User.community_visible). Absent means listed.
-      if (u.community_visible === false) continue;
+      // Removed, banned, suspended, disabled, unverified or opted-out accounts
+      // are never listed. An expired suspension no longer excludes a member.
+      if (!isListableMember(u, { deleted: deletedIds.has(u.id), now })) continue;
 
       const worker = workerByUser.get(u.id) || null;
       const offersServices = worker?.is_visible === true;

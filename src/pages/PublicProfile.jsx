@@ -28,6 +28,7 @@ import AuthModal from "@/components/auth/AuthModal";
 import { useAuth } from "@/lib/AuthContext";
 import LocationCheckedBadge from "@/components/location/LocationCheckedBadge";
 import { fetchMemberKarma } from "@/lib/memberKarma";
+import { fetchMemberPublicProfile } from "@/lib/memberProfile";
 import { useLanguage } from "@/i18n/LanguageContext";
 
 export default function PublicProfile() {
@@ -165,6 +166,15 @@ export default function PublicProfile() {
   const { data: memberPublicLocation } = useQuery({
     queryKey: ['memberPublicLocation', resolvedUserId],
     queryFn: () => fetchMemberPublicLocation(resolvedUserId),
+    enabled: !!resolvedUserId
+  });
+
+  // Public bio, skills, name and photo resolved with the same rules as the
+  // community directory — they may live on the member record when the member
+  // has no service profile at all.
+  const { data: memberProfile } = useQuery({
+    queryKey: ['memberPublicProfile', resolvedUserId],
+    queryFn: () => fetchMemberPublicProfile(resolvedUserId),
     enabled: !!resolvedUserId
   });
 
@@ -320,9 +330,9 @@ export default function PublicProfile() {
             <Card className="border-gray-200 shadow-xl sticky top-8">
               <CardContent className="p-6 text-center">
                 <div className="relative inline-block mb-4">
-                  {userProfile.photo_url ? (
+                  {(memberProfile?.photo_url || userProfile.photo_url) ? (
                     <img
-                      src={userProfile.photo_url}
+                      src={memberProfile?.photo_url || userProfile.photo_url}
                       alt={userProfile.full_name}
                       className="w-32 h-32 rounded-full object-cover border-4 border-gray-100 mx-auto"
                     />
@@ -335,7 +345,7 @@ export default function PublicProfile() {
                   )}
                 </div>
 
-                <h1 className="text-2xl font-bold text-gray-900 mb-1">{displayName(userProfile.full_name)}</h1>
+                <h1 className="text-2xl font-bold text-gray-900 mb-1">{displayName(memberProfile?.display_name || userProfile.full_name)}</h1>
                 <div className="flex justify-center items-center gap-1 text-gray-500 mb-4 text-sm">
                   <MapPin className="w-3 h-3" />
                   {memberPublicLocation || formatPublicLocation(userProfile.location) || t("pub.location_unavailable")}
@@ -439,14 +449,14 @@ export default function PublicProfile() {
                 <div>
                   <h3 className="font-semibold text-gray-900 mb-2">{t("pub.bio")}</h3>
                   <p className="text-gray-600 whitespace-pre-line">
-                    {userProfile.bio || t("pub.no_bio")}
+                    {memberProfile?.bio || userProfile.bio || t("pub.no_bio")}
                   </p>
                 </div>
                 <div>
                   <h3 className="font-semibold text-gray-900 mb-2">{t("pub.skills_interests")}</h3>
                   <div className="flex flex-wrap gap-2">
-                    {(workerEntity?.skills || userProfile.skills) ? (
-                      parseSkills(workerEntity?.skills || userProfile.skills)
+                    {(memberProfile?.skills || workerEntity?.skills || userProfile.skills) ? (
+                      parseSkills(memberProfile?.skills || workerEntity?.skills || userProfile.skills)
                         .map((skill, i) => (
                           <Badge key={i} variant="secondary" className="px-3 py-1 bg-gray-100 text-gray-700">
                             {skillLabel(t, skill)}
