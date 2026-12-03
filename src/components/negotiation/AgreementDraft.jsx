@@ -83,6 +83,13 @@ export default function AgreementDraft({
             </div>
           )}
 
+          {!negotiation.offered_listing_title && negotiation.offered_description && (
+            <div className="text-sm pt-1">
+              <span className="text-gray-600">{displayName(negotiation.bidder_name)} offers:</span>
+              <p className="font-semibold text-gray-900 mt-1 whitespace-pre-wrap">{negotiation.offered_description}</p>
+            </div>
+          )}
+
           {isEditing ? (
             <div className="space-y-3 pt-3">
               <div>

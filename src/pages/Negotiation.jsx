@@ -248,6 +248,7 @@ export default function Negotiation() {
         offered_by_name: displayName(user.full_name),
         hours: offerData.hours,
         work_type: offerData.work_type || "",
+        offered_description: negotiation.offered_description || "",
         message: offerData.message || "",
         timestamp: new Date().toISOString()
       }
@@ -471,6 +472,8 @@ export default function Negotiation() {
         worker_agreed: !isOfferer,
         // Exchange snapshot — survives later listing edits
         target_listing_type: item?.listing_type || null,
+        offer_mode: negotiation.offer_mode || (negotiation.offered_listing_id ? 'listing' : 'custom'),
+        offered_description: negotiation.offered_description || null,
         offered_listing_id: negotiation.offered_listing_id || null,
         offered_listing_title: negotiation.offered_listing_title || null,
         offered_listing_type: negotiation.offered_listing_type || null
@@ -827,6 +830,13 @@ export default function Negotiation() {
                       <Badge className={negotiation.offered_listing_type === 'service' ? 'bg-blue-100 text-blue-700' : 'bg-orange-100 text-orange-700'}>
                         {negotiation.offered_listing_type === 'service' ? 'Service' : 'Item'}
                       </Badge>
+                    </div>
+                  </>
+                ) : negotiation.offered_description ? (
+                  <>
+                    <p className="text-sm font-semibold text-gray-900 whitespace-pre-wrap">{negotiation.offered_description}</p>
+                    <div className="mt-1 flex items-center gap-2">
+                      <Badge className="bg-purple-100 text-purple-700">Custom proposal</Badge>
                     </div>
                   </>
                 ) : (

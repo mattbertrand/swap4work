@@ -5,9 +5,17 @@ import { renderNotification, listingTypeLabel } from '../../shared/i18n.ts';
 // Creates a negotiation between a requester (bidder) and a listing owner
 // (offerer). Server-side because eligibility, ownership, blocks and the
 // negotiation limits must be enforced in the backend — hiding options in the
-// UI is not sufficient. The negotiation is created with a full snapshot of
-// both sides: target listing, its type, and the requester's offered listing
-// and its type.
+// UI is not sufficient.
+//
+// The requester's side of the exchange is either:
+//   - a published listing of their own (offered_listing_id), or
+//   - a custom proposal described for this negotiation only
+//     (offered_description). A custom offer never creates or touches a listing.
+// Every negotiation stores a snapshot of the target listing plus whichever of
+// the two offer shapes was used.
+
+const CUSTOM_MIN = 10;
+const CUSTOM_MAX = 500;
 
 export default async function(req) {
   try {
@@ -18,8 +26,21 @@ export default async function(req) {
     const body = await req.json();
     const targetId = String(body.target_listing_id || '');
     const offeredId = String(body.offered_listing_id || '');
-    if (!targetId || !offeredId) {
-      return Response.json({ error: 'target_listing_id and offered_listing_id are required' }, { status: 400 });
+    const customOffer = String(body.offered_description || '').trim();
+
+    if (!targetId) {
+      return Response.json({ error: 'target_listing_id is required' }, { status: 400 });
+    }
+    if (!offeredId && !customOffer) {
+      return Response.json({ error: 'Please choose a listing to offer or describe your offer.' }, { status: 400 });
+    }
+    if (!offeredId) {
+      if (customOffer.length < CUSTOM_MIN) {
+        return Response.json({ error: `Please describe what you are offering (at least ${CUSTOM_MIN} characters).` }, { status: 400 });
+      }
+      if (customOffer.length > CUSTOM_MAX) {
+        return Response.json({ error: `Keep your offer description under ${CUSTOM_MAX} characters.` }, { status: 400 });
+      }
     }
 
     const hours = Number(body.hours);
@@ -40,24 +61,30 @@ export default async function(req) {
       return Response.json({ error: 'This listing is not available for new negotiations.' }, { status: 400 });
     }
 
-    const offeredResults = await base44.entities.Item.filter({ id: offeredId });
-    const offered = offeredResults[0];
-    if (!offered || offered.offerer_id !== user.id) {
-      return Response.json({ error: 'The offered listing was not found or does not belong to you.' }, { status: 403 });
-    }
-    if (offered.status !== 'active' || offered.is_hidden) {
-      return Response.json({ error: 'The listing you want to offer is not active.' }, { status: 400 });
-    }
+    // A listing offer keeps the existing eligibility rules: it must be the
+    // caller's own active listing, of a type the target owner accepts.
+    // A custom proposal is judged by the owner, so it is not type-filtered.
+    let offered = null;
+    let offeredType = null;
+    if (offeredId) {
+      const offeredResults = await base44.entities.Item.filter({ id: offeredId });
+      offered = offeredResults[0];
+      if (!offered || offered.offerer_id !== user.id) {
+        return Response.json({ error: 'The offered listing was not found or does not belong to you.' }, { status: 403 });
+      }
+      if (offered.status !== 'active' || offered.is_hidden) {
+        return Response.json({ error: 'The listing you want to offer is not active.' }, { status: 400 });
+      }
 
-    // Eligibility: the target owner's return-type preference decides which
-    // listing types may be offered in exchange.
-    const offeredType = offered.listing_type === 'service' ? 'service' : 'item';
-    const allowed = getAllowedOfferTypes(target);
-    if (!allowed.includes(offeredType)) {
-      return Response.json({
-        error: `This owner wants ${allowed.join(' or ')} in return, so ${offeredType === 'item' ? 'an' : 'a'} ${offeredType} listing cannot be offered here.`
-      }, { status: 400 });
+      offeredType = offered.listing_type === 'service' ? 'service' : 'item';
+      const allowed = getAllowedOfferTypes(target);
+      if (!allowed.includes(offeredType)) {
+        return Response.json({
+          error: `This owner wants ${allowed.join(' or ')} in return, so ${offeredType === 'item' ? 'an' : 'a'} ${offeredType} listing cannot be offered here.`
+        }, { status: 400 });
+      }
     }
+    const isCustom = !offered;
 
     // Blocks in either direction stop a negotiation.
     const blocksOnOwner = await base44.entities.BlockedUser.filter({ blocker_id: target.offerer_id, blocked_id: user.id });
@@ -103,9 +130,13 @@ export default async function(req) {
       bidder_name: user.full_name,
       initial_offer_hours: hours,
       work_type: workType,
-      offered_listing_id: offered.id,
-      offered_listing_title: offered.title,
-      offered_listing_type: offeredType,
+      offer_mode: isCustom ? 'custom' : 'listing',
+      offered_description: isCustom ? customOffer : '',
+      ...(isCustom ? {} : {
+        offered_listing_id: offered.id,
+        offered_listing_title: offered.title,
+        offered_listing_type: offeredType
+      }),
       target_listing_type: target.listing_type === 'service' ? 'service' : 'item',
       status: 'active',
       current_offer_by: user.id,
@@ -114,6 +145,7 @@ export default async function(req) {
         offered_by_name: user.full_name,
         hours,
         work_type: workType,
+        offered_description: isCustom ? customOffer : '',
         message,
         timestamp: now
       }],
@@ -121,17 +153,13 @@ export default async function(req) {
       expires_at: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString()
     });
 
-    const offeredLabel = listingTypeLabel(offeredType, ownerLang);
-    const offerIntro = ownerLang === 'es'
-      ? `${user.full_name} ofreció su ${offeredLabel} "${offered.title}" a cambio de "${target.title}".`
-      : `${user.full_name} offered their ${offeredLabel} "${offered.title}" in exchange for "${target.title}".`;
     const workLabel = ownerLang === 'es' ? 'Trabajo' : 'Work';
     await base44.entities.Message.create({
       negotiation_id: negotiation.id,
       from_user_id: user.id,
       from_user_name: user.full_name,
       to_user_id: target.offerer_id,
-      text: offerIntro +
+      text: offerIntroText(ownerLang, user.full_name, target.title, isCustom ? customOffer : offered.title, isCustom ? null : offeredType) +
         (workType ? `\n\n${workLabel}: ${workType}` : '') +
         (message ? `\n\n${message}` : ''),
       message_type: 'offer',
@@ -146,15 +174,23 @@ export default async function(req) {
         user_id: target.offerer_id,
         type: 'new_negotiation',
         title: 'New negotiation started',
-        message: `${user.full_name} offered their ${listingTypeLabel(offeredType, 'en')} "${offered.title}" in exchange for "${target.title}"`,
+        message: isCustom
+          ? `${user.full_name} proposed: "${customOffer}" in exchange for "${target.title}"`
+          : `${user.full_name} offered their ${listingTypeLabel(offeredType, 'en')} "${offered.title}" in exchange for "${target.title}"`,
         i18n: {
           key: 'new_negotiation',
-          vars: {
-            name: user.full_name,
-            offered_label: listingTypeLabel(offeredType, ownerLang),
-            offered_title: offered.title,
-            target_title: target.title
-          }
+          vars: isCustom
+            ? {
+                name: user.full_name,
+                offer: customOffer,
+                target_title: target.title
+              }
+            : {
+                name: user.full_name,
+                offered_label: listingTypeLabel(offeredType, ownerLang),
+                offered_title: offered.title,
+                target_title: target.title
+              }
         },
         related_id: negotiation.id,
         related_type: 'negotiation',
@@ -166,4 +202,16 @@ export default async function(req) {
   } catch (err) {
     return Response.json({ error: err.message }, { status: 500 });
   }
+}
+
+// Opening line of the offer message, in the recipient's language.
+function offerIntroText(lang, name, targetTitle, offerText, offeredType) {
+  if (lang === 'es') {
+    return offeredType
+      ? `${name} ofreció su ${listingTypeLabel(offeredType, lang)} "${offerText}" a cambio de "${targetTitle}".`
+      : `${name} propone: «${offerText}» a cambio de «${targetTitle}».`;
+  }
+  return offeredType
+    ? `${name} offered their ${listingTypeLabel(offeredType, lang)} "${offerText}" in exchange for "${targetTitle}".`
+    : `${name} proposed: "${offerText}" in exchange for "${targetTitle}".`;
 }

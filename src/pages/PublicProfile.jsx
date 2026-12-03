@@ -248,10 +248,11 @@ export default function PublicProfile() {
   // Negotiation creation runs server-side (startNegotiation) so eligibility,
   // ownership and limits are enforced in the backend.
   const startNegotiationMutation = useMutation({
-    mutationFn: async ({ targetListing, offeredListing, hours, work_type, message }) => {
+    mutationFn: async ({ targetListing, offeredListing, offered_description, hours, work_type, message }) => {
       const res = await base44.functions.invoke('startNegotiation', {
         target_listing_id: targetListing.id,
-        offered_listing_id: offeredListing.id,
+        offered_listing_id: offeredListing?.id || "",
+        offered_description: offered_description || "",
         hours,
         work_type: work_type || "",
         message: message || ""

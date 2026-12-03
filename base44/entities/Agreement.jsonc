@@ -34,6 +34,18 @@
       ],
       "description": "Type of the requester's offered listing (snapshot)"
     },
+    "offer_mode": {
+      "type": "string",
+      "enum": [
+        "listing",
+        "custom"
+      ],
+      "description": "How the requester's side was offered: a published listing snapshot, or a custom proposal described for that negotiation only"
+    },
+    "offered_description": {
+      "type": "string",
+      "description": "Custom proposal text carried over from the negotiation when offer_mode is 'custom'"
+    },
     "offerer_id": {
       "type": "string",
       "description": "User ID of the offerer (target listing owner)"

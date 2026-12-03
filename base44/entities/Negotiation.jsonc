@@ -44,7 +44,7 @@
     },
     "offered_listing_id": {
       "type": "string",
-      "description": "Requester's own listing offered in exchange (an Item record of either listing type)"
+      "description": "Requester's own listing offered in exchange (an Item record of either listing type). Absent when the offer is a custom proposal."
     },
     "offered_listing_title": {
       "type": "string",
@@ -57,6 +57,18 @@
         "service"
       ],
       "description": "Type of the requester's offered listing (snapshot at negotiation start)"
+    },
+    "offer_mode": {
+      "type": "string",
+      "enum": [
+        "listing",
+        "custom"
+      ],
+      "description": "How the requester's offer is represented: a published listing snapshot, or a custom proposal described for this negotiation only"
+    },
+    "offered_description": {
+      "type": "string",
+      "description": "Custom offer text when offer_mode is 'custom'. Belongs to this negotiation only and never creates a public listing."
     },
     "target_listing_type": {
       "type": "string",
@@ -135,6 +147,10 @@
           },
           "work_type": {
             "type": "string"
+          },
+          "offered_description": {
+            "type": "string",
+            "description": "Custom offer text carried with this offer when the negotiation is a custom proposal"
           },
           "message": {
             "type": "string",

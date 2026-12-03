@@ -307,6 +307,8 @@ export const moreEn = {
   "neg.which_listing": "Which of their listings are you requesting?",
   "neg.select_listing": "Select a listing...",
   "neg.what_offering": "What you're offering",
+  "neg.mode_listing": "One of my listings",
+  "neg.mode_custom": "Describe my offer",
   "neg.select_one_of_yours": "Select one of your listings...",
   "neg.my_items": "My items",
   "neg.my_services": "My services",
@@ -331,10 +333,14 @@ export const moreEn = {
   "neg.wants_service": "a service",
   "neg.wants_either": "an item or a service",
   "neg.the_owner": "the owner",
-  "neg.no_eligible_title": "No eligible listing to offer yet",
-  "neg.no_eligible_match": "None of your active listings match what {name} wants ({wants}).",
-  "neg.no_eligible_need": "You need an active {wants} listing of your own to offer in exchange.",
-  "neg.create_listing": "Create a listing →",
+  "neg.custom_only_hint": "No published listing needed. Describe what you can offer in return — the other member decides whether it works.",
+  "neg.custom_ph": "e.g., I can help you test your website for 15 minutes, assemble your furniture, or offer a necklace in exchange.",
+  "neg.custom_help": "This offer is only for this negotiation — it won't create a public listing.",
+  "neg.custom_too_short": "Please describe your offer in at least {min} characters.",
+  "neg.custom_time": "Time you're offering",
+  "neg.custom_badge": "Custom proposal",
+  "neg.custom_summary": "You're offering \"{offer}\" ({duration} of work) in exchange for \"{target}\" from {owner}.",
+  "neg.proposal_note": "This is a proposal — both of you must agree on the final exchange.",
 
   // Counter-offer dialog
   "cof.title": "Make a Counter Offer",
@@ -351,6 +357,7 @@ export const moreEn = {
 
   // Offer card
   "offer.your_offer": "Your Offer",
+  "offer.custom_badge": "Custom offer",
   "offer.work_type": "Work Type",
   "offer.accept": "Accept",
   "offer.counter": "Counter",
@@ -752,6 +759,8 @@ export const moreEs = {
   "neg.which_listing": "¿Cuál de sus publicaciones estás solicitando?",
   "neg.select_listing": "Selecciona una publicación...",
   "neg.what_offering": "Lo que ofreces",
+  "neg.mode_listing": "Una de mis publicaciones",
+  "neg.mode_custom": "Describir mi oferta",
   "neg.select_one_of_yours": "Selecciona una de tus publicaciones...",
   "neg.my_items": "Mis artículos",
   "neg.my_services": "Mis servicios",
@@ -776,10 +785,14 @@ export const moreEs = {
   "neg.wants_service": "un servicio",
   "neg.wants_either": "un artículo o un servicio",
   "neg.the_owner": "la otra persona",
-  "neg.no_eligible_title": "Aún no tienes una publicación válida para ofrecer",
-  "neg.no_eligible_match": "Ninguna de tus publicaciones activas coincide con lo que pide {name} ({wants}).",
-  "neg.no_eligible_need": "Necesitas una publicación activa de tipo {wants} tuya para ofrecerla a cambio.",
-  "neg.create_listing": "Crear una publicación →",
+  "neg.custom_only_hint": "No necesitas una publicación. Describe lo que puedes ofrecer a cambio — la otra persona decidirá si le sirve.",
+  "neg.custom_ph": "ej. Puedo ayudarte a probar tu sitio web por 15 minutos, armar tus muebles o ofrecer un collar a cambio.",
+  "neg.custom_help": "Esta oferta es solo para esta negociación — no crea una publicación pública.",
+  "neg.custom_too_short": "Describe tu oferta con al menos {min} caracteres.",
+  "neg.custom_time": "Tiempo que ofreces",
+  "neg.custom_badge": "Propuesta personalizada",
+  "neg.custom_summary": "Ofreces «{offer}» ({duration} de trabajo) a cambio de «{target}» de {owner}.",
+  "neg.proposal_note": "Es una propuesta: ambos deben acordar el intercambio final.",
 
   // Contraoferta
   "cof.title": "Hacer contraoferta",
@@ -796,6 +809,7 @@ export const moreEs = {
 
   // Tarjeta de oferta
   "offer.your_offer": "Tu oferta",
+  "offer.custom_badge": "Oferta personalizada",
   "offer.work_type": "Tipo de trabajo",
   "offer.accept": "Aceptar",
   "offer.counter": "Contraoferta",

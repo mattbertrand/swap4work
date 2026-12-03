@@ -305,12 +305,13 @@ export default function ItemDetail() {
 
   // Negotiation creation runs server-side so eligibility, ownership, blocks
   // and the negotiation limits are enforced in the backend, not just the UI.
-  const handleConfirmOffer = async ({ targetListing, offeredListing, hours, work_type, message }) => {
+  const handleConfirmOffer = async ({ targetListing, offeredListing, offered_description, hours, work_type, message }) => {
     setStartNegLoading(true);
     try {
       const res = await base44.functions.invoke('startNegotiation', {
         target_listing_id: targetListing.id,
-        offered_listing_id: offeredListing.id,
+        offered_listing_id: offeredListing?.id || "",
+        offered_description: offered_description || "",
         hours,
         work_type: work_type || "",
         message: message || ""

@@ -45,6 +45,14 @@ export default function OfferCard({ offer, isOwnOffer, onAccept, onCounter, onDe
           <div className="flex items-baseline gap-2 mb-2">
             <span className="text-3xl font-bold text-gray-900">{formatDuration(offer.hours)}</span>
           </div>
+          {offer.offered_description && (
+            <div className="mb-2">
+              <Badge variant="outline" className="mb-1 bg-purple-50 text-purple-700 border-purple-200">
+                {t("offer.custom_badge")}
+              </Badge>
+              <p className="text-sm text-gray-800 whitespace-pre-wrap">{offer.offered_description}</p>
+            </div>
+          )}
           {offer.work_type && (
             <p className="text-sm text-gray-700">
               <strong>{t("offer.work_type")}:</strong> {offer.work_type}

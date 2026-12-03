@@ -99,6 +99,13 @@ export function renderNotification(lang: string, key: string, vars: Vars): Templ
     const parts = String(values.name).trim().split(/\s+/);
     values.name = parts.length > 1 ? `${parts[0]} ${parts.at(-1)[0].toUpperCase()}.` : parts[0];
   }
+  // Custom proposals carry the offered text instead of a listing snapshot.
+  if (key === 'new_negotiation' && values.offer) {
+    const custom = lang === 'es'
+      ? { title: 'Nueva negociación iniciada', message: '{name} propone: «{offer}» a cambio de «{target_title}»' }
+      : { title: 'New negotiation started', message: '{name} proposed: "{offer}" in exchange for "{target_title}"' };
+    return { title: fill(custom.title, values), message: fill(custom.message, values) };
+  }
   if (key === 'new_negotiation') values.offered_label = listingTypeLabel(String(values.offered_type || values.offered_label), lang);
   if (lang === 'es' && values.hours) values.hours = String(values.hours).replace(/\bhours?\b/g, match => match === 'hour' ? 'hora' : 'horas');
   if (lang === 'es' && values.resolution) {
