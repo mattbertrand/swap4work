@@ -221,6 +221,7 @@ export default function PublicProfile() {
   const [reviewFilter, setReviewFilter] = useState("all");
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [blockDialogOpen, setBlockDialogOpen] = useState(false);
+  const [listingFilter, setListingFilter] = useState("all");
 
   const filteredAndSortedRatings = React.useMemo(() => {
     let result = [...ratings];
@@ -244,6 +245,19 @@ export default function PublicProfile() {
     () => userItems.filter(i => i.listing_type === 'service'),
     [userItems]
   );
+
+  // Quick filter for the active listings: both types, items only, or services only.
+  // The switch only appears when the member actually offers both.
+  const itemsCount = React.useMemo(
+    () => userItems.filter(i => i.listing_type !== 'service').length,
+    [userItems]
+  );
+  const servicesCount = theirServiceListings.length;
+  const showListingFilter = itemsCount > 0 && servicesCount > 0;
+  const visibleListings = React.useMemo(() => {
+    if (!showListingFilter || listingFilter === 'all') return userItems;
+    return userItems.filter(i => (i.listing_type === 'service') === (listingFilter === 'service'));
+  }, [userItems, listingFilter, showListingFilter]);
 
   // Negotiation creation runs server-side (startNegotiation) so eligibility,
   // ownership and limits are enforced in the backend.
@@ -473,16 +487,43 @@ export default function PublicProfile() {
 
             {/* Active Listings */}
             <div>
-              <div className="flex items-center justify-between mb-4">
-                <h2 className="text-xl font-bold text-gray-900">{t("pub.active_listings")}</h2>
-                <Badge variant="outline">{userItems.length}</Badge>
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-xl font-bold text-gray-900">{t("pub.active_listings")}</h2>
+                  <Badge variant="outline">{visibleListings.length}</Badge>
+                </div>
+                {showListingFilter && (
+                  <div className="inline-flex rounded-xl border border-gray-200 bg-white p-1 shadow-sm">
+                    {[
+                      { key: "all", label: t("pub.filter_all"), count: userItems.length },
+                      { key: "item", label: t("prefs.items"), count: itemsCount },
+                      { key: "service", label: t("prefs.services"), count: servicesCount }
+                    ].map(option => (
+                      <button
+                        key={option.key}
+                        type="button"
+                        onClick={() => setListingFilter(option.key)}
+                        className={`px-3 py-1.5 text-sm font-medium rounded-lg transition-colors ${
+                          listingFilter === option.key
+                            ? "bg-orange-500 text-white shadow-sm"
+                            : "text-gray-600 hover:bg-gray-50"
+                        }`}
+                      >
+                        {option.label}
+                        <span className={`ml-1.5 text-xs ${listingFilter === option.key ? "text-orange-100" : "text-gray-400"}`}>
+                          {option.count}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-              
+
               {itemsLoading ? (
                 <div className="flex justify-center p-8"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-orange-600"></div></div>
-              ) : userItems.length > 0 ? (
+              ) : visibleListings.length > 0 ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {userItems.map(item => (
+                  {visibleListings.map(item => (
                     <ItemCard key={item.id} item={item} />
                   ))}
                 </div>

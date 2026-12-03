@@ -14,6 +14,9 @@ import { useLanguage } from "@/i18n/LanguageContext";
 
 export default function ItemCard({ item, showDistance, userAgreements = [] }) {
   const { t } = useLanguage();
+  // Same rule as the browse cards: real photos first, then the auto-assigned
+  // category cover that service listings carry.
+  const displayImage = item.photos?.length > 0 ? item.photos[0] : item.cover_image;
   // Find agreement related to this item
   const relatedAgreement = userAgreements.find(a => a.item_id === item.id);
 
@@ -47,9 +50,9 @@ export default function ItemCard({ item, showDistance, userAgreements = [] }) {
     <Link to={createPageUrl(`ItemDetail?id=${item.id}`)} className="block h-full">
       <Card className="group overflow-hidden hover:shadow-xl transition-all duration-300 cursor-pointer border-orange-100 bg-white h-full flex flex-col">
         <div className="relative h-52 overflow-hidden bg-gray-100">
-          {item.photos && item.photos.length > 0 ? (
+          {displayImage ? (
             <img
-              src={item.photos[0]}
+              src={displayImage}
               alt={item.title}
               className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
             />
