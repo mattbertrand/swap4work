@@ -55,6 +55,7 @@ export default function EditService() {
   const [locFields, setLocFields] = useState({ street: "", city: "", state: "", zip: "" });
   const [locString, setLocString] = useState("");
   const [coords, setCoords] = useState({ latitude: null, longitude: null });
+  const [geocoding, setGeocoding] = useState(false);
   const [originalLocation, setOriginalLocation] = useState(null);
   const geocodeTimerRef = useRef(null);
 
@@ -128,9 +129,11 @@ export default function EditService() {
     clearTimeout(geocodeTimerRef.current);
     if (!locString || locString.length < 5) {
       setCoords({ latitude: null, longitude: null });
+      setGeocoding(false);
       return;
     }
     geocodeTimerRef.current = setTimeout(async () => {
+      setGeocoding(true);
       try {
         const res = await fetch(
           `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(locString)}&limit=1`
@@ -143,6 +146,8 @@ export default function EditService() {
         }
       } catch {
         setCoords({ latitude: null, longitude: null });
+      } finally {
+        setGeocoding(false);
       }
     }, 900);
   }, [locString]);
@@ -207,10 +212,6 @@ export default function EditService() {
       alert(t('create.err_city'));
       return;
     }
-    if (!coords.latitude || !coords.longitude) {
-      alert(t('create.err_coords'));
-      return;
-    }
 
     const publicLocation = [normalizeCityName(locFields.city), locFields.state].filter(Boolean).join(", ");
 
@@ -240,8 +241,9 @@ export default function EditService() {
         photos: formData.photos,
         cover_image: getServiceCover(formData.category),
         location: publicLocation,
-        latitude: coords.latitude,
-        longitude: coords.longitude
+        ...(typeof coords.latitude === "number" && typeof coords.longitude === "number"
+          ? { latitude: coords.latitude, longitude: coords.longitude }
+          : {})
       });
       markClean();
       queryClient.invalidateQueries(['item', itemId]);
@@ -322,7 +324,7 @@ export default function EditService() {
                 <div className="mt-2">
                   {coords.latitude && coords.longitude ? (
                     <p className="text-xs text-green-600 flex items-center gap-1"><MapPin className="w-3 h-3" /> {t('create.location_verified')}</p>
-                  ) : locString ? (
+                  ) : geocoding ? (
                     <p className="text-xs text-amber-600">{t('create.location_verifying')}</p>
                   ) : null}
                 </div>
@@ -339,7 +341,7 @@ export default function EditService() {
                 </Button>
                 <Button
                   type="submit"
-                  disabled={loading || !coords.latitude || !coords.longitude}
+                  disabled={loading}
                   className="flex-1 bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700"
                 >
                   {loading ? (

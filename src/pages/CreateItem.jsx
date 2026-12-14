@@ -16,6 +16,7 @@ import AuthModal from "@/components/auth/AuthModal";
 import ServicePhotosSection from "@/components/forms/ServicePhotosSection";
 import ServiceDetailsFields from "@/components/forms/ServiceDetailsFields";
 import HoursMinutesInput from "@/components/forms/HoursMinutesInput";
+import ListingValidationSummary from "@/components/forms/ListingValidationSummary";
 import ReturnPreferencesFields from "@/components/listing/ReturnPreferencesFields";
 import { getServiceCover } from "@/lib/serviceCovers";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -23,6 +24,7 @@ import { useLanguage } from "@/i18n/LanguageContext";
 
 const ITEM_CATEGORIES = ["Electronics", "Home Goods", "Furniture", "Appliances", "Tools", "Sports Equipment", "Other"];
 const CONDITIONS = ["New", "Like New", "Good", "Fair", "Poor"];
+const MIN_ITEM_PHOTOS = 1;
 
 export default function CreateItem() {
   const navigate = useNavigate();
@@ -38,6 +40,8 @@ export default function CreateItem() {
   const [locFields, setLocFields] = useState({ street: "", city: "", state: "", zip: "" });
   const [locString, setLocString] = useState("");
   const [coords, setCoords] = useState({ latitude: null, longitude: null });
+  const [geocoding, setGeocoding] = useState(false);
+  const [validationErrors, setValidationErrors] = useState([]);
   const geocodeTimerRef = useRef(null);
 
   const [formData, setFormData] = useState({
@@ -91,14 +95,18 @@ export default function CreateItem() {
     checkProfile();
   }, [navigate]);
 
-  // Geocode whenever locString changes (debounced)
+  // Geocode whenever locString changes (debounced). Coordinates are a bonus:
+  // when the lookup is pending or fails, the listing is still published with
+  // the manually entered "City, ST" location.
   useEffect(() => {
     clearTimeout(geocodeTimerRef.current);
     if (!locString || locString.length < 5) {
       setCoords({ latitude: null, longitude: null });
+      setGeocoding(false);
       return;
     }
     geocodeTimerRef.current = setTimeout(async () => {
+      setGeocoding(true);
       try {
         const res = await fetch(
           `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(locString)}&limit=1`
@@ -111,6 +119,8 @@ export default function CreateItem() {
         }
       } catch {
         setCoords({ latitude: null, longitude: null });
+      } finally {
+        setGeocoding(false);
       }
     }, 900);
   }, [locString]);
@@ -151,35 +161,51 @@ export default function CreateItem() {
     setFormData(prev => ({ ...prev, photos: prev.photos.filter((_, i) => i !== index) }));
   };
 
+  // Required information still missing, as translation keys. Listed in the
+  // inline summary above the submit buttons.
+  const collectMissingFields = () => {
+    const missing = [];
+    if (!formData.title.trim()) missing.push("create.missing_title");
+    if (!formData.description.trim()) missing.push("create.missing_description");
+    if (!formData.required_hours) missing.push("create.missing_hours");
+    if (!locFields.city || !locFields.state) {
+      missing.push("create.missing_location");
+    } else if (!isValidCityName(locFields.city)) {
+      missing.push("create.missing_city_invalid");
+    }
+    if (listingType === "item" && formData.photos.length < MIN_ITEM_PHOTOS) {
+      missing.push("create.missing_photos");
+    }
+    return missing;
+  };
+
+  // Keep the summary current while the user fixes the named fields.
+  useEffect(() => {
+    if (validationErrors.length === 0) return;
+    setValidationErrors(collectMissingFields());
+  }, [
+    formData.title,
+    formData.description,
+    formData.required_hours,
+    formData.photos.length,
+    locFields.city,
+    locFields.state,
+    listingType
+  ]);
+
   const handleSubmit = async (e) => {
     e.preventDefault();
 
-    if (listingType === "item" && formData.photos.length < 3) {
-      alert(t("create.err_photos"));
+    const missing = collectMissingFields();
+    if (missing.length > 0) {
+      setValidationErrors(missing);
       return;
     }
-
-    if (!formData.required_hours) {
-      alert(t("create.err_hours"));
-      return;
-    }
-
-    if (!locFields.city || !locFields.state) {
-      alert(t("create.err_location"));
-      return;
-    }
-    if (!isValidCityName(locFields.city)) {
-      alert(t("create.err_city"));
-      return;
-    }
-
-    if (!coords.latitude || !coords.longitude) {
-      alert(t("create.err_coords"));
-      return;
-    }
+    setValidationErrors([]);
 
     // Build the public-safe location string: canonical "City, ST" only — no street, no ZIP
     const publicLocation = [normalizeCityName(locFields.city), locFields.state].filter(Boolean).join(", ");
+    const hasCoords = typeof coords.latitude === "number" && typeof coords.longitude === "number";
 
     setLoading(true);
     try {
@@ -190,8 +216,7 @@ export default function CreateItem() {
         required_hours: formData.required_hours,
         estimated_value: parseFloat(formData.estimated_value) || 0,
         location: publicLocation,
-        latitude: coords.latitude,
-        longitude: coords.longitude,
+        ...(hasCoords ? { latitude: coords.latitude, longitude: coords.longitude } : {}),
         offerer_id: user.id,
         offerer_name: user.full_name,
         offerer_rating: user.rating || 0,
@@ -253,7 +278,7 @@ export default function CreateItem() {
           </CardHeader>
 
           <CardContent className="p-6">
-            <form onSubmit={handleSubmit} className="space-y-6">
+            <form onSubmit={handleSubmit} noValidate className="space-y-6">
               {/* Listing Type */}
               <div className="bg-gray-50 p-4 rounded-lg border-2 border-gray-200">
                 <Label className="text-base font-semibold mb-3 block">{t("create.what_listing")}</Label>
@@ -399,7 +424,7 @@ export default function CreateItem() {
                 <div className="mt-2">
                   {coords.latitude && coords.longitude ? (
                     <p className="text-xs text-green-600 flex items-center gap-1"><MapPin className="w-3 h-3" /> {t("create.location_verified")}</p>
-                  ) : locString ? (
+                  ) : geocoding ? (
                     <p className="text-xs text-amber-600">{t("create.location_verifying")}</p>
                   ) : null}
                 </div>
@@ -448,17 +473,23 @@ export default function CreateItem() {
                 <ServiceDetailsFields formData={formData} setFormData={setFormData} />
               )}
 
-              <div className="flex gap-4 pt-4">
-                <Button type="button" variant="outline" onClick={() => { markClean(); navigate(-1); }} className="flex-1">
-                  {t("common.cancel")}
-                </Button>
-                <Button
-                  type="submit"
-                  disabled={loading || (listingType === "item" && formData.photos.length < 3) || !coords.latitude || !coords.longitude}
-                  className="flex-1 bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700"
-                >
-                  {loading ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />{t("create.creating")}</> : listingType === "item" ? t("create.list_item") : t("create.list_service")}
-                </Button>
+              <div className="space-y-4 pt-4">
+                <ListingValidationSummary
+                  title={t("create.validation_intro")}
+                  messages={validationErrors.map((key) => t(key))}
+                />
+                <div className="flex gap-4">
+                  <Button type="button" variant="outline" onClick={() => { markClean(); navigate(-1); }} className="flex-1">
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={loading}
+                    className="flex-1 bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700"
+                  >
+                    {loading ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />{t("create.creating")}</> : listingType === "item" ? t("create.list_item") : t("create.list_service")}
+                  </Button>
+                </div>
               </div>
             </form>
           </CardContent>

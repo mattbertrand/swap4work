@@ -258,7 +258,7 @@ export default function EditItem() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (formData.photos.length < 3) {
+    if (formData.photos.length < 1) {
       alert(t('create.err_photos'));
       return;
     }
@@ -535,7 +535,7 @@ export default function EditItem() {
                 </Button>
                 <Button
                   type="submit"
-                  disabled={loading || formData.photos.length < 3 || (!formData.latitude || !formData.longitude)}
+                  disabled={loading || formData.photos.length < 1}
                   className="flex-1 bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700"
                 >
                   {loading ? (
