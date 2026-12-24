@@ -1,5 +1,5 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.54';
-import { APP_URL, SENDER_IDENTITY, emailPrefs } from '../../shared/email.ts';
+import { APP_URL, SENDER_IDENTITY, deliverTemplate } from '../../shared/email.ts';
 import { legacyPublicName } from '../../shared/displayName.ts';
 
 // One welcome email per new member, right after their first successful sign-in
@@ -60,84 +60,49 @@ export default async function (req) {
     if (!created || Date.now() - created > NEW_ACCOUNT_WINDOW_MS) {
       return Response.json({ success: true, skipped: 'not_a_new_account' });
     }
-    if (!emailPrefs(member).community) {
-      return Response.json({ success: true, skipped: 'preference' });
-    }
-
-    const dedupeKey = `welcome:${userId}`;
-    const prior = await db.EmailDelivery.filter({ dedupe_key: dedupeKey });
-    if (prior[0] && prior[0].status === 'sent') {
-      return Response.json({ success: true, skipped: 'duplicate' });
-    }
-    if (prior[0] && (prior[0].attempts || 0) >= 3) {
-      return Response.json({ success: true, skipped: 'max_attempts' });
-    }
 
     const lang = member.language === 'es' ? 'es' : 'en';
     const publicName = legacyPublicName(member.display_name || member.full_name) || '';
     const firstName = String(member.display_name || member.full_name || '').trim().split(/\s+/)[0] || '';
     const text = copy(lang, firstName);
-    const now = new Date().toISOString();
 
-    const row = {
-      dedupe_key: dedupeKey,
-      user_id: userId,
-      recipient_email: member.email,
-      event_type: 'welcome',
-      category: 'marketing_community',
-      related_id: userId,
-      related_type: 'user',
-      status: 'failed',
-      attempts: (prior[0]?.attempts || 0) + 1,
-      last_attempt_at: now,
-      language: lang,
-      payload: { public_name: publicName },
+    const variables = {
+      subject: text.subject,
+      preview_text: text.preview,
+      heading: text.heading,
+      intro: text.intro,
+      step1: text.step1,
+      step2: text.step2,
+      step3: text.step3,
+      closing: text.closing,
+      cta_label: text.cta_label,
+      cta_url: `${APP_URL}/completeprofile`,
+      settings_url: `${APP_URL}/profile`,
+      footer_note: lang === 'es'
+        ? 'Recibes este correo porque te uniste a Swap4Work.'
+        : 'You are receiving this email because you joined Swap4Work.',
+      footer_settings_label: lang === 'es' ? 'Preferencias de correo' : 'Email preferences',
+      footer_unsubscribe_label: lang === 'es'
+        ? 'Darte de baja de los correos de la comunidad'
+        : 'Unsubscribe from community emails',
+      footer_identity: SENDER_IDENTITY,
     };
-    const delivery = prior[0]
-      ? await db.EmailDelivery.update(prior[0].id, row)
-      : await db.EmailDelivery.create(row);
 
-    try {
-      const res = await base44.asServiceRole.integrations.Core.SendEmail({
-        to: member.email,
-        template_name: 'Welcome',
-        category: 'marketing',
-        variables: {
-          subject: text.subject,
-          preview_text: text.preview,
-          heading: text.heading,
-          intro: text.intro,
-          step1: text.step1,
-          step2: text.step2,
-          step3: text.step3,
-          closing: text.closing,
-          cta_label: text.cta_label,
-          cta_url: `${APP_URL}/completeprofile`,
-          settings_url: `${APP_URL}/profile`,
-          footer_note: lang === 'es'
-            ? 'Recibes este correo porque te uniste a Swap4Work.'
-            : 'You are receiving this email because you joined Swap4Work.',
-          footer_settings_label: lang === 'es' ? 'Preferencias de correo' : 'Email preferences',
-          footer_unsubscribe_label: lang === 'es'
-            ? 'Darte de baja de los correos de la comunidad'
-            : 'Unsubscribe from community emails',
-          footer_identity: SENDER_IDENTITY,
-        },
-      });
-      if (res && res.success === false) {
-        await db.EmailDelivery.update(delivery.id, { status: 'skipped', skip_reason: res.reason || 'refused' });
-        return Response.json({ success: true, skipped: res.reason || 'refused' });
-      }
-      await db.EmailDelivery.update(delivery.id, { status: 'sent', sent_at: new Date().toISOString() });
-      return Response.json({ success: true, sent: true });
-    } catch (err) {
-      await db.EmailDelivery.update(delivery.id, {
-        status: 'failed',
-        error_code: String(err?.name || 'error').slice(0, 60),
-        error_message: String(err?.message || err).slice(0, 300),
-      });
-      return Response.json({ success: false, error: 'send_failed' });
-    }
+    const result = await deliverTemplate(base44, {
+      dedupeKey: `welcome:${userId}`,
+      userId,
+      eventType: 'welcome',
+      category: 'marketing_community',
+      templateName: 'Welcome',
+      variables,
+      relatedId: userId,
+      relatedType: 'user',
+      // Stored so a failed welcome can be retried without rebuilding the copy.
+      payload: { public_name: publicName, template: { name: 'Welcome', variables } },
+    });
+
+    if (result.status === 'sent') return Response.json({ success: true, sent: true });
+    return Response.json({ success: true, skipped: result.reason || result.status });
   } catch (err) {
     return Response.json({ error: err.message }, { status: 500 });
   }

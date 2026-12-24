@@ -1,0 +1,112 @@
+{
+  "name": "DigestRun",
+  "type": "object",
+  "properties": {
+    "day": {
+      "type": "string",
+      "description": "Pacific calendar day this run belongs to (YYYY-MM-DD). One row per day is the run's lock and its checkpoint."
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "running",
+        "completed"
+      ],
+      "default": "running",
+      "description": "A run is 'completed' only once every eligible member has been considered. An interrupted run stays 'running' so the next invocation resumes it."
+    },
+    "cursor": {
+      "type": "string",
+      "description": "ID of the last member fully processed. The next invocation resumes after this member."
+    },
+    "cursor_skip": {
+      "type": "integer",
+      "default": 0,
+      "description": "How many members of the ordered member list are already finished (fallback resume position when the cursor member no longer exists)"
+    },
+    "lease_owner": {
+      "type": "string",
+      "description": "Token of the invocation currently processing this run"
+    },
+    "lease_expires_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the current invocation's lease expires. An expired lease lets the next invocation resume the run."
+    },
+    "batches": {
+      "type": "integer",
+      "default": 0,
+      "description": "Number of member batches this run has processed, across all invocations"
+    },
+    "processed": {
+      "type": "integer",
+      "default": 0,
+      "description": "Members considered so far"
+    },
+    "sent": {
+      "type": "integer",
+      "default": 0,
+      "description": "Digests sent"
+    },
+    "skipped": {
+      "type": "integer",
+      "default": 0,
+      "description": "Members deliberately skipped (no location, no relevant listings, preference off, already handled today)"
+    },
+    "failed": {
+      "type": "integer",
+      "default": 0,
+      "description": "Members that could not be processed and were left eligible for a later attempt"
+    },
+    "held": {
+      "type": "integer",
+      "default": 0,
+      "description": "Digests whose provider outcome is unknown and wait for an administrator"
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the run first started"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Last progress write"
+    },
+    "finished_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the run completed"
+    },
+    "last_error": {
+      "type": "string",
+      "description": "Short description of the most recent recoverable problem (never message bodies or personal content)"
+    }
+  },
+  "required": [
+    "day",
+    "status"
+  ],
+  "rls": {
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

@@ -4,7 +4,7 @@
   "properties": {
     "dedupe_key": {
       "type": "string",
-      "description": "Unique identifier for one logical email event (for example 'offer_accepted:<negotiationId>'). A row with this key is the only one that can ever deliver it, so retries and repeated events cannot send twice."
+      "description": "Unique identifier for one logical email event (for example 'offer_accepted:<negotiationId>'). A row with this key is the only one that can ever deliver it. Base44 entities have no unique constraints, so this is enforced by an atomic claim in base44/shared/email.ts."
     },
     "user_id": {
       "type": "string",
@@ -60,12 +60,60 @@
     "status": {
       "type": "string",
       "enum": [
+        "pending",
+        "processing",
         "sent",
         "failed",
-        "skipped"
+        "skipped",
+        "held"
       ],
       "default": "failed",
-      "description": "Outcome of the latest attempt. 'skipped' means the email was deliberately not sent (duplicate, preference, ineligible recipient, unsubscribed, dry run)."
+      "description": "Delivery state. 'pending' waits to be claimed, 'processing' is owned by one worker under a lease, 'held' means the provider may have accepted the message but the outcome is unknown, so it waits for an administrator and is never resent automatically."
+    },
+    "send_state": {
+      "type": "string",
+      "enum": [
+        "none",
+        "claimed",
+        "dispatched"
+      ],
+      "default": "none",
+      "description": "How far the current claim got. 'dispatched' is written immediately before the provider call, so a stale claim with it is ambiguous (held) while one without it is a definite no-send (safe to retry)."
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "delivered",
+        "retryable",
+        "permanent",
+        "ambiguous",
+        "refused",
+        "suppressed"
+      ],
+      "description": "Why the delivery ended in its state. Only 'retryable' rows are ever retried automatically."
+    },
+    "claim_token": {
+      "type": "string",
+      "description": "Random identifier of the worker that owns this delivery, for audit and debugging"
+    },
+    "claimed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the current worker claimed this delivery"
+    },
+    "claim_expires_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Lease expiry. A processing row past this time can be recovered by the retry sweep."
+    },
+    "send_started_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the provider call started"
+    },
+    "hold_reason": {
+      "type": "string",
+      "description": "Why a delivery was held for administrator review (for example 'provider_outcome_unknown' or 'stale_claim_after_send')"
     },
     "attempts": {
       "type": "integer",
@@ -105,7 +153,7 @@
     "payload": {
       "type": "object",
       "additionalProperties": true,
-      "description": "Server-written copy and in-app path needed to retry this delivery without re-reading the original event"
+      "description": "Server-written copy, template and in-app path needed to retry this delivery without re-reading the original event"
     }
   },
   "required": [

@@ -1,9 +1,20 @@
 // Transactional email delivery for Swap4Work.
 //
 // Every send is recorded in the EmailDelivery ledger before the provider call,
-// keyed by a dedupe_key that identifies ONE logical event. A repeated event, a
-// retry or a double-submitted action therefore can never produce a second
-// email: the ledger row is the single owner of that delivery.
+// keyed by a dedupe_key that identifies ONE logical event. The row is claimed
+// with an atomic conditional update, so of two workers racing for the same
+// event exactly one gets `updated: 1` and the other sends nothing.
+//
+// Base44 entities have no unique constraints, so uniqueness of the dedupe_key
+// is not enforced by the database. Two concurrent creates can therefore produce
+// two rows for one event; an owner election (the earliest row wins, the loser
+// marks itself as a duplicate) converges them back to one sender.
+//
+// The provider has no documented idempotency key, so acceptance cannot be
+// reconciled. A thrown provider error is therefore AMBIGUOUS: the message may
+// have been accepted. Ambiguous rows are held for an administrator and are
+// never resent automatically. Only a definite pre-send failure or a definite
+// transient provider refusal is ever retried.
 //
 // Email is always best-effort. A failure is recorded and returned, never
 // thrown, so the member's action (negotiation, message, handover) always
@@ -12,6 +23,10 @@
 export const APP_URL = 'https://swap4work.us';
 export const NOTIFICATION_TEMPLATE = 'Notification';
 export const MAX_ATTEMPTS = 3;
+
+// A worker owns a claimed delivery for this long. Past it, the retry sweep may
+// recover the row — but only decides retry-vs-hold from the send_state marker.
+export const CLAIM_LEASE_MS = 5 * 60 * 1000;
 
 // Legitimate sender identity shown in every email footer. Add the business's
 // postal address here when it is confirmed — CAN-SPAM requires one.
@@ -44,6 +59,18 @@ const CATEGORIES: Record<string, string> = {
   digest: 'marketing_digest',
   community: 'marketing_community',
 };
+
+// A provider refusal that means "not now", not "never". These are the only
+// refusals retried automatically, because the provider told us it did not send.
+const TRANSIENT_REFUSALS = new Set([
+  'rate_limited',
+  'rate_limit',
+  'too_many_requests',
+  'temporarily_unavailable',
+  'provider_unavailable',
+  'throttled',
+  'try_again_later',
+]);
 
 export function emailCategory(eventType: string) {
   return CATEGORIES[eventType] || 'transactional_essential';
@@ -288,25 +315,321 @@ function footerText(lang: string) {
   };
 }
 
-async function providerSend(base44: any, to: string, copy: EmailCopy, linkPath: string, category: string, lang: string) {
-  const footer = footerText(lang);
-  return base44.asServiceRole.integrations.Core.SendEmail({
-    to,
-    template_name: NOTIFICATION_TEMPLATE,
-    category: providerCategory(category),
-    variables: {
-      subject: copy.subject,
-      preview_text: copy.preview,
-      heading: copy.heading,
-      body: copy.body,
-      cta_label: copy.cta_label,
-      cta_url: `${APP_URL}${linkPath}`,
-      settings_url: `${APP_URL}/profile`,
-      footer_note: footer.note,
-      footer_settings_label: footer.settings,
-      footer_identity: SENDER_IDENTITY,
+export function newToken() {
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function byCreated(a: any, b: any) {
+  const x = String(a?.created_date || '');
+  const y = String(b?.created_date || '');
+  if (x !== y) return x < y ? -1 : 1;
+  return String(a?.id || '') < String(b?.id || '') ? -1 : 1;
+}
+
+function pageRows(page: any) {
+  return Array.isArray(page) ? page : (page?.items || []);
+}
+
+/**
+ * Atomically claims the delivery for one logical event.
+ *
+ * Returns { claimed: true, row } for the single worker that won, or
+ * { claimed: false, reason } when the event is already handled, in flight,
+ * held for review, or out of attempts.
+ */
+export async function claimDelivery(db: any, spec: {
+  dedupeKey: string;
+  userId: string;
+  recipientEmail: string;
+  eventType: string;
+  category: string;
+  language: string;
+  relatedId?: string | null;
+  relatedType?: string | null;
+  payload?: Record<string, any>;
+}) {
+  const nowIso = new Date().toISOString();
+  const rows = pageRows(await db.EmailDelivery.filter({ dedupe_key: spec.dedupeKey }));
+
+  if (rows.some((r: any) => r.status === 'sent')) return { claimed: false, reason: 'duplicate' };
+  if (rows.some((r: any) => r.status === 'held')) return { claimed: false, reason: 'held' };
+  if (rows.some((r: any) => r.status === 'skipped')) return { claimed: false, reason: 'skipped' };
+  if (rows.some((r: any) => (r.attempts || 0) >= MAX_ATTEMPTS)) return { claimed: false, reason: 'max_attempts' };
+
+  const processing = rows.filter((r: any) => r.status === 'processing');
+  const live = processing.find((r: any) => !r.claim_expires_at || r.claim_expires_at > nowIso);
+  if (live) return { claimed: false, reason: 'in_flight' };
+  // A stale claim that may already have reached the provider is ambiguous: it
+  // waits for an administrator and is never claimed again.
+  if (processing.some((r: any) => r.send_state === 'dispatched')) return { claimed: false, reason: 'ambiguous' };
+
+  let row = rows.slice().sort(byCreated)[0];
+  if (!row) {
+    row = await db.EmailDelivery.create({
+      dedupe_key: spec.dedupeKey,
+      user_id: spec.userId,
+      recipient_email: spec.recipientEmail,
+      event_type: spec.eventType,
+      category: spec.category,
+      related_id: spec.relatedId ?? null,
+      related_type: spec.relatedType ?? null,
+      status: 'pending',
+      send_state: 'none',
+      attempts: 0,
+      language: spec.language,
+      payload: spec.payload ?? {},
+    });
+    // Two concurrent creates can produce two rows for one event (no unique
+    // constraint exists). The earliest row owns the event; the loser retires.
+    const fresh = pageRows(await db.EmailDelivery.filter({ dedupe_key: spec.dedupeKey }));
+    const owner = fresh.slice().sort(byCreated)[0];
+    if (owner && owner.id !== row.id) {
+      await db.EmailDelivery.update(row.id, { status: 'skipped', outcome: 'suppressed', skip_reason: 'duplicate' });
+      row = owner;
+      if (row.status !== 'pending' && row.status !== 'failed') return { claimed: false, reason: 'duplicate' };
+    }
+  }
+
+  const observedStatus = row.status;
+  const claim = await db.EmailDelivery.updateMany(
+    { id: row.id, status: observedStatus },
+    {
+      $set: {
+        status: 'processing',
+        send_state: 'claimed',
+        claim_token: newToken(),
+        claimed_at: nowIso,
+        claim_expires_at: new Date(Date.now() + CLAIM_LEASE_MS).toISOString(),
+        last_attempt_at: nowIso,
+        skip_reason: null,
+      },
+      $inc: { attempts: 1 },
+    }
+  );
+  if (claim.updated !== 1) return { claimed: false, reason: 'lost_claim' };
+  return {
+    claimed: true,
+    row: { ...row, status: 'processing', send_state: 'claimed', attempts: (row.attempts || 0) + 1 },
+  };
+}
+
+/**
+ * Durable marker written immediately before the provider call. If it cannot be
+ * written, the row was recovered by another worker and the send must not happen.
+ */
+export async function markDispatched(db: any, row: any) {
+  const res = await db.EmailDelivery.updateMany(
+    { id: row.id, status: 'processing' },
+    { $set: { send_state: 'dispatched', send_started_at: new Date().toISOString() } }
+  );
+  return res.updated === 1;
+}
+
+// Every finish is guarded by the `processing` status, so a worker whose row was
+// already recovered (and moved on) can never overwrite the newer result.
+function finishQuery(row: any) {
+  return { id: row.id, status: 'processing' };
+}
+
+export async function finishSent(db: any, row: any) {
+  const res = await db.EmailDelivery.updateMany(finishQuery(row), {
+    $set: {
+      status: 'sent',
+      outcome: 'delivered',
+      sent_at: new Date().toISOString(),
+      skip_reason: null,
+      error_code: null,
+      error_message: null,
+      hold_reason: null,
     },
+    $unset: { claim_token: '', claim_expires_at: '' },
   });
+  return res.updated === 1;
+}
+
+export async function finishSkipped(db: any, row: any, reason: string, outcome = 'permanent') {
+  const res = await db.EmailDelivery.updateMany(finishQuery(row), {
+    $set: { status: 'skipped', outcome, skip_reason: reason, hold_reason: null },
+    $unset: { claim_token: '', claim_expires_at: '' },
+  });
+  return res.updated === 1;
+}
+
+export async function finishRetryable(db: any, row: any, errorCode: string, errorMessage: string) {
+  const res = await db.EmailDelivery.updateMany(finishQuery(row), {
+    $set: {
+      status: 'failed',
+      outcome: 'retryable',
+      error_code: String(errorCode || 'error').slice(0, 60),
+      error_message: String(errorMessage || '').slice(0, 300),
+    },
+    $unset: { claim_token: '', claim_expires_at: '' },
+  });
+  return res.updated === 1;
+}
+
+/**
+ * The provider call threw: it may or may not have accepted the message. The row
+ * is held for an administrator and is never resent automatically.
+ */
+export async function finishAmbiguous(db: any, row: any, err: any, holdReason: string) {
+  const res = await db.EmailDelivery.updateMany(finishQuery(row), {
+    $set: {
+      status: 'held',
+      outcome: 'ambiguous',
+      hold_reason: holdReason,
+      error_code: String(err?.name || 'error').slice(0, 60),
+      error_message: String(err?.message || err || '').slice(0, 300),
+    },
+    $unset: { claim_token: '', claim_expires_at: '' },
+  });
+  return res.updated === 1;
+}
+
+/**
+ * Turns a provider response into a final state.
+ * success:false means the provider did not send, so it is safe to classify.
+ */
+export async function recordProviderResult(db: any, row: any, res: any) {
+  if (res && res.success === false) {
+    const reason = String(res.reason || 'refused');
+    if (TRANSIENT_REFUSALS.has(reason)) {
+      await finishRetryable(db, row, reason, `provider declined: ${reason}`);
+      return { status: 'failed', reason };
+    }
+    await finishSkipped(db, row, reason, 'permanent');
+    return { status: 'skipped', reason };
+  }
+  await finishSent(db, row);
+  return { status: 'sent' };
+}
+
+/**
+ * Recovers rows whose worker stopped holding a live lease.
+ *   - never dispatched  -> definitely not sent, safe to retry
+ *   - dispatched        -> may have been accepted, held for review
+ */
+export async function recoverStaleClaims(db: any, limit = 25) {
+  const nowIso = new Date().toISOString();
+  const page = await db.EmailDelivery.filter(
+    { status: 'processing', claim_expires_at: { $lt: nowIso } },
+    { sort: 'claim_expires_at', limit }
+  );
+  let requeued = 0;
+  let held = 0;
+  for (const row of pageRows(page)) {
+    const dispatched = row.send_state === 'dispatched';
+    const res = await db.EmailDelivery.updateMany(
+      { id: row.id, status: 'processing' },
+      dispatched
+        ? {
+            $set: {
+              status: 'held',
+              outcome: 'ambiguous',
+              hold_reason: 'stale_claim_after_send',
+              error_code: 'stale_claim',
+            },
+            $unset: { claim_token: '', claim_expires_at: '' },
+          }
+        : {
+            $set: {
+              status: 'failed',
+              outcome: 'retryable',
+              error_code: 'stale_claim',
+              error_message: 'worker stopped before the provider call',
+            },
+            $unset: { claim_token: '', claim_expires_at: '' },
+          }
+    );
+    if (res.updated === 1) {
+      if (dispatched) held += 1;
+      else requeued += 1;
+    }
+  }
+  return { requeued, held };
+}
+
+/**
+ * Claim + send + record for any template. The recipient and their preference
+ * are re-read immediately before the claim, so a change saved during a long
+ * batch is honoured for every member not yet processed.
+ */
+export async function deliverTemplate(base44: any, spec: {
+  dedupeKey: string;
+  userId: string;
+  eventType: string;
+  category?: string;
+  templateName: string;
+  variables: Record<string, any>;
+  relatedId?: string | null;
+  relatedType?: string | null;
+  payload?: Record<string, any>;
+  recipient?: any;
+}) {
+  // Email is best-effort: a delivery problem must never break the member's
+  // action, so every failure here is returned, never thrown.
+  try {
+  const db = base44.asServiceRole.entities;
+  const category = spec.category || emailCategory(spec.eventType);
+
+  let recipient = spec.recipient;
+  if (!recipient) {
+    const loaded = await loadEmailRecipient(db, spec.userId);
+    if (!loaded.user) return { status: 'skipped', reason: loaded.reason };
+    recipient = loaded.user;
+  }
+  if (!preferenceAllows(recipient, category)) return { status: 'skipped', reason: 'preference' };
+
+  const lang = recipient.language === 'es' ? 'es' : 'en';
+  const claim = await claimDelivery(db, {
+    dedupeKey: spec.dedupeKey,
+    userId: spec.userId,
+    recipientEmail: recipient.email,
+    eventType: spec.eventType,
+    category,
+    language: lang,
+    relatedId: spec.relatedId ?? null,
+    relatedType: spec.relatedType ?? null,
+    payload: spec.payload ?? {},
+  });
+  if (!claim.claimed) return { status: 'skipped', reason: claim.reason };
+  const row = claim.row;
+
+  if (!(await markDispatched(db, row))) return { status: 'skipped', reason: 'lost_claim' };
+
+  let res;
+  try {
+    res = await base44.asServiceRole.integrations.Core.SendEmail({
+      to: recipient.email,
+      template_name: spec.templateName,
+      category: providerCategory(category),
+      variables: spec.variables,
+    });
+  } catch (err) {
+    await finishAmbiguous(db, row, err, 'provider_outcome_unknown');
+    return { status: 'held', reason: 'provider_outcome_unknown', delivery_id: row.id };
+  }
+  const result = await recordProviderResult(db, row, res);
+  return { ...result, delivery_id: row.id };
+  } catch (err) {
+    return { status: 'failed', reason: 'exception' };
+  }
+}
+
+function notificationVariables(copy: EmailCopy, linkPath: string, lang: string) {
+  const footer = footerText(lang);
+  return {
+    subject: copy.subject,
+    preview_text: copy.preview,
+    heading: copy.heading,
+    body: copy.body,
+    cta_label: copy.cta_label,
+    cta_url: `${APP_URL}${linkPath}`,
+    settings_url: `${APP_URL}/profile`,
+    footer_note: footer.note,
+    footer_settings_label: footer.settings,
+    footer_identity: SENDER_IDENTITY,
+  };
 }
 
 /**
@@ -321,108 +644,106 @@ export async function sendEventEmail(base44: any, opts: {
   relatedId?: string | null;
   relatedType?: string | null;
   vars?: Vars;
-  dryRun?: boolean;
 }) {
-  const { eventType, userId, dedupeKey, linkPath, relatedId = null, relatedType = null, vars = {}, dryRun = false } = opts;
+  const { eventType, userId, dedupeKey, linkPath, relatedId = null, relatedType = null, vars = {} } = opts;
   if (!eventType || !userId || !dedupeKey) return { status: 'skipped', reason: 'invalid_event' };
 
+  try {
   const db = base44.asServiceRole.entities;
   const category = emailCategory(eventType);
 
-  try {
-    const { user, lang, reason } = await loadEmailRecipient(db, userId);
-    if (!user) return { status: 'skipped', reason };
-    if (!preferenceAllows(user, category)) return { status: 'skipped', reason: 'preference' };
+  const { user, lang, reason } = await loadEmailRecipient(db, userId);
+  if (!user) return { status: 'skipped', reason };
+  if (!preferenceAllows(user, category)) return { status: 'skipped', reason: 'preference' };
 
-    const existingRows = await db.EmailDelivery.filter({ dedupe_key: dedupeKey });
-    const existing = existingRows[0];
-    if (existing && existing.status === 'sent') return { status: 'skipped', reason: 'duplicate' };
-    if (existing && (existing.attempts || 0) >= MAX_ATTEMPTS) return { status: 'skipped', reason: 'max_attempts' };
+  const copy = emailCopy(lang, eventType, vars);
+  if (!copy) return { status: 'skipped', reason: 'no_template' };
 
-    const copy = emailCopy(lang, eventType, vars);
-    if (!copy) return { status: 'skipped', reason: 'no_template' };
-
-    const now = new Date().toISOString();
-    const row = {
-      dedupe_key: dedupeKey,
-      user_id: userId,
-      recipient_email: user.email,
-      event_type: eventType,
-      category,
-      related_id: relatedId,
-      related_type: relatedType,
-      status: 'failed',
-      attempts: (existing?.attempts || 0) + 1,
-      last_attempt_at: now,
-      language: lang,
-      payload: { copy, linkPath },
-    };
-    const delivery = existing
-      ? await db.EmailDelivery.update(existing.id, row)
-      : await db.EmailDelivery.create(row);
-
-    if (dryRun) {
-      await db.EmailDelivery.update(delivery.id, { status: 'skipped', skip_reason: 'dry_run' });
-      return { status: 'skipped', reason: 'dry_run', delivery_id: delivery.id };
-    }
-
-    const res = await providerSend(base44, user.email, copy, linkPath, category, lang);
-    if (res && res.success === false) {
-      const skipReason = res.reason || 'refused';
-      await db.EmailDelivery.update(delivery.id, { status: 'skipped', skip_reason: skipReason });
-      return { status: 'skipped', reason: skipReason, delivery_id: delivery.id };
-    }
-    await db.EmailDelivery.update(delivery.id, { status: 'sent', sent_at: new Date().toISOString(), skip_reason: null, error_code: null, error_message: null });
-    return { status: 'sent', delivery_id: delivery.id };
+  return deliverTemplate(base44, {
+    dedupeKey,
+    userId,
+    eventType,
+    category,
+    templateName: NOTIFICATION_TEMPLATE,
+    variables: notificationVariables(copy, linkPath, lang),
+    relatedId,
+    relatedType,
+    recipient: user,
+    // Stored so a retry can resend the same words without re-reading the event.
+    payload: { copy, linkPath },
+  });
   } catch (err) {
-    // The provider or ledger failed. Record what we can and let the caller go on.
-    try {
-      const rows = await db.EmailDelivery.filter({ dedupe_key: dedupeKey });
-      if (rows[0]) {
-        await db.EmailDelivery.update(rows[0].id, {
-          status: 'failed',
-          error_code: String(err?.name || 'error').slice(0, 60),
-          error_message: String(err?.message || err).slice(0, 300),
-          last_attempt_at: new Date().toISOString(),
-        });
-      }
-    } catch (e) {
-      // Nothing else to do — email must never break the member's action.
-    }
-    return { status: 'failed', reason: 'send_error' };
+    return { status: 'failed', reason: 'exception' };
   }
 }
 
 /**
- * Re-sends one failed ledger row from its stored payload. Used by the retry
- * sweep; the row's dedupe_key still owns the delivery, so this can never add a
- * second email for the same event.
+ * Re-sends one retryable ledger row from its stored payload. The row is claimed
+ * atomically, so two overlapping retry sweeps can never send it twice.
  */
 export async function retryDelivery(base44: any, row: any) {
-  const db = base44.asServiceRole.entities;
-  const copy = row?.payload?.copy;
-  const linkPath = row?.payload?.linkPath;
-  if (!copy || !linkPath || !row?.recipient_email) return { status: 'skipped', reason: 'invalid_payload' };
-  if (row.status === 'sent') return { status: 'skipped', reason: 'duplicate' };
-  if ((row.attempts || 0) >= MAX_ATTEMPTS) return { status: 'skipped', reason: 'max_attempts' };
-
-  const now = new Date().toISOString();
-  await db.EmailDelivery.update(row.id, { attempts: (row.attempts || 0) + 1, last_attempt_at: now });
   try {
-    const res = await providerSend(base44, row.recipient_email, copy, linkPath, row.category, row.language === 'es' ? 'es' : 'en');
-    if (res && res.success === false) {
-      const skipReason = res.reason || 'refused';
-      await db.EmailDelivery.update(row.id, { status: 'skipped', skip_reason: skipReason });
-      return { status: 'skipped', reason: skipReason };
+  const db = base44.asServiceRole.entities;
+  if (!row || row.status !== 'failed' || row.outcome !== 'retryable') {
+    return { status: 'skipped', reason: 'not_retryable' };
+  }
+  if ((row.attempts || 0) >= MAX_ATTEMPTS) return { status: 'skipped', reason: 'max_attempts' };
+  if (!row.recipient_email) return { status: 'skipped', reason: 'invalid_payload' };
+
+  const payload = row.payload || {};
+  const hasCopy = Boolean(payload.copy && payload.linkPath);
+  const hasTemplate = Boolean(payload.template && payload.template.name);
+  if (!hasCopy && !hasTemplate) return { status: 'skipped', reason: 'invalid_payload' };
+
+  // The recipient's current preference still wins over an older failure.
+  const loaded = await loadEmailRecipient(db, row.user_id);
+  if (!loaded.user) return { status: 'skipped', reason: loaded.reason };
+  if (!preferenceAllows(loaded.user, row.category)) {
+    await db.EmailDelivery.update(row.id, { status: 'skipped', outcome: 'suppressed', skip_reason: 'preference' });
+    return { status: 'skipped', reason: 'preference' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const claim = await db.EmailDelivery.updateMany(
+    { id: row.id, status: 'failed', outcome: 'retryable' },
+    {
+      $set: {
+        status: 'processing',
+        send_state: 'claimed',
+        claim_token: newToken(),
+        claimed_at: nowIso,
+        claim_expires_at: new Date(Date.now() + CLAIM_LEASE_MS).toISOString(),
+        last_attempt_at: nowIso,
+      },
+      $inc: { attempts: 1 },
     }
-    await db.EmailDelivery.update(row.id, { status: 'sent', sent_at: new Date().toISOString(), skip_reason: null, error_code: null, error_message: null });
-    return { status: 'sent' };
+  );
+  if (claim.updated !== 1) return { status: 'skipped', reason: 'not_claimed' };
+  const claimed = { ...row, status: 'processing', send_state: 'claimed', attempts: (row.attempts || 0) + 1 };
+
+  if (!(await markDispatched(db, claimed))) return { status: 'skipped', reason: 'lost_claim' };
+
+  let res;
+  try {
+    res = hasCopy
+      ? await base44.asServiceRole.integrations.Core.SendEmail({
+          to: row.recipient_email,
+          template_name: NOTIFICATION_TEMPLATE,
+          category: providerCategory(row.category),
+          variables: notificationVariables(payload.copy, payload.linkPath, row.language === 'es' ? 'es' : 'en'),
+        })
+      : await base44.asServiceRole.integrations.Core.SendEmail({
+          to: row.recipient_email,
+          template_name: payload.template.name,
+          category: providerCategory(row.category),
+          variables: payload.template.variables || {},
+        });
   } catch (err) {
-    await db.EmailDelivery.update(row.id, {
-      status: 'failed',
-      error_code: String(err?.name || 'error').slice(0, 60),
-      error_message: String(err?.message || err).slice(0, 300),
-    });
-    return { status: 'failed', reason: 'send_error' };
+    await finishAmbiguous(db, claimed, err, 'provider_outcome_unknown');
+    return { status: 'held', reason: 'provider_outcome_unknown' };
+  }
+  return recordProviderResult(db, claimed, res);
+  } catch (err) {
+    return { status: 'failed', reason: 'exception' };
   }
 }

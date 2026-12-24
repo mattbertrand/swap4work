@@ -52,6 +52,13 @@ export default function CommunityAnnouncementCard() {
         toast.error(res.data.error);
         return;
       }
+      if (res.data.has_more) {
+        // The batch stopped at the send or rate limit: the same message keeps
+        // its announcement key, so sending again continues where it stopped.
+        toast.warning(`Sent to ${res.data.sent} members so far. Send the same message again to reach the rest.`);
+        setReach(res.data.sent + res.data.skipped);
+        return;
+      }
       toast.success(`Sent to ${res.data.sent} members (${res.data.skipped} skipped)`);
       setReach(null);
       setForm(empty);

@@ -1,0 +1,45 @@
+{
+  "trigger": {
+    "condition": null,
+    "config": {
+      "trigger_type": "scheduled",
+      "events": [],
+      "schedule_mode": "interval",
+      "cron_expression": null,
+      "one_time_date": null,
+      "timezone": "UTC",
+      "interval_value": 15,
+      "interval_unit": "minutes",
+      "interval_anchor": "2026-12-24T19:20:00Z",
+      "ends_type": "never",
+      "ends_on_date": null,
+      "ends_after_count": null
+    }
+  },
+  "description": "Every 15 minutes, finishes a daily digest run that stopped partway through. It only resumes today's run while its lease has lapsed and only during the Pacific morning window, so members past an interrupted batch still get their digest and nobody gets it twice.",
+  "name": "Resume Daily Digest",
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "resume_daily_digest",
+      "version": "1.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "resume_digest": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "resumeDailyDigest",
+            "args": {}
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "Resume an unfinished digest",
+            "description": "Picks up at the saved checkpoint"
+          }
+        }
+      }
+    ]
+  }
+}
