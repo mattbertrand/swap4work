@@ -1,5 +1,8 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.52';
 import { getActiveUser, loadVerifiedAgreement, applyModerationFlags } from '../../shared/moderation.ts';
+import { prepareNotification } from '../../shared/notificationLocalization.ts';
+import { legacyPublicName } from '../../shared/displayName.ts';
+import { sendEventEmail } from '../../shared/email.ts';
 
 // Approves the OTHER party's pending cancellation request for an agreement.
 // All karma, cancellation-count and auto-suspension bookkeeping happens here,
@@ -115,6 +118,32 @@ export default async function(req) {
       is_reserved: false,
       reserved_for_agreement_id: null,
       status: 'active'
+    });
+
+    // Tell the member who asked: their request was approved.
+    const senderName = legacyPublicName(user.display_name || user.full_name) || 'A member';
+    try {
+      await db.Notification.create(await prepareNotification(db, {
+        user_id: request.requested_by,
+        type: 'cancellation_decided',
+        title: 'Cancellation approved',
+        message: `${user.full_name} approved the cancellation of the agreement for ${agreement.item_title}`,
+        related_id: agreementId,
+        related_type: 'agreement',
+        link_url: `/chat?agreementId=${agreementId}`,
+        from_user_id: user.id,
+        from_user_name: user.full_name
+      }, { key: 'cancellation_approved', vars: { name: senderName, title: agreement.item_title } }));
+    } catch (e) { /* in-app notification is best-effort */ }
+
+    await sendEventEmail(base44, {
+      eventType: 'cancellation_decided',
+      userId: request.requested_by,
+      dedupeKey: `cancellation_decided:${agreementId}:approved`,
+      linkPath: `/chat?agreementId=${agreementId}`,
+      relatedId: agreementId,
+      relatedType: 'agreement',
+      vars: { name: senderName, title: agreement.item_title, outcome: 'approved' }
     });
 
     return Response.json({ success: true, status: 'cancelled_mutual' });

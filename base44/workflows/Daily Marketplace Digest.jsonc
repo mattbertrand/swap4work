@@ -1,0 +1,45 @@
+{
+  "trigger": {
+    "condition": null,
+    "config": {
+      "trigger_type": "scheduled",
+      "events": [],
+      "schedule_mode": "recurring",
+      "cron_expression": "0 9 * * *",
+      "one_time_date": null,
+      "timezone": "America/Los_Angeles",
+      "interval_value": null,
+      "interval_unit": null,
+      "interval_anchor": null,
+      "ends_type": "never",
+      "ends_on_date": null,
+      "ends_after_count": null
+    }
+  },
+  "description": "Sends one daily email to each member with the newest listings relevant to their area (9:00 AM Pacific). Members without relevant new listings, and members who turned the digest off, are skipped.",
+  "name": "Daily Marketplace Digest",
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "daily_marketplace_digest",
+      "version": "1.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "send_digest": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "sendDailyDigest",
+            "args": {}
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "Send the daily digest",
+            "description": "One email per member per day"
+          }
+        }
+      }
+    ]
+  }
+}

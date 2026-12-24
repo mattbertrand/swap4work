@@ -1,6 +1,7 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.54';
 import { getAllowedOfferTypes } from '../../shared/exchange.ts';
 import { renderNotification, listingTypeLabel } from '../../shared/i18n.ts';
+import { sendEventEmail } from '../../shared/email.ts';
 
 // Creates a negotiation between a requester (bidder) and a listing owner
 // (offerer). Server-side because eligibility, ownership, blocks and the
@@ -197,6 +198,22 @@ export default async function(req) {
         link_url: `/negotiation?id=${negotiation.id}`
       });
     } catch (e) { /* best-effort */ }
+
+    // Email the listing owner so an interested member is never missed. Custom
+    // proposals carry the member's own words; listing offers carry the snapshot
+    // title taken above. Failure is recorded in the ledger and never blocks the
+    // negotiation that was just created.
+    await sendEventEmail(base44, {
+      eventType: 'negotiation_new',
+      userId: target.offerer_id,
+      dedupeKey: `negotiation_new:${negotiation.id}`,
+      linkPath: `/negotiation?id=${negotiation.id}`,
+      relatedId: negotiation.id,
+      relatedType: 'negotiation',
+      vars: isCustom
+        ? { name: user.full_name, offer: customOffer, title: target.title }
+        : { name: user.full_name, offered_label: listingTypeLabel(offeredType, ownerLang), offered_title: offered.title, title: target.title }
+    });
 
     return Response.json({ negotiation });
   } catch (err) {

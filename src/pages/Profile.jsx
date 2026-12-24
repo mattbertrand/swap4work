@@ -13,6 +13,7 @@ import { useBlockedUsers } from "@/hooks/useBlockedUsers";
 import { parseSkills } from "@/lib/skills";
 import { formatPublicLocation, isValidCityName } from "@/lib/location";
 import { toast } from "sonner";
+import EmailPreferencesCard from "@/components/profile/EmailPreferencesCard";
 import { isValidPhone, normalizePhoneToE164 } from "@/lib/phone";
 import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import UnsavedChangesDialog from "@/components/forms/UnsavedChangesDialog";
@@ -880,6 +881,12 @@ export default function Profile() {
                 </div>
               </CardContent>
             </Card>
+
+            {/* Email notifications */}
+            <EmailPreferencesCard
+              user={user}
+              onSaved={(email_prefs) => setUser((prev) => (prev ? { ...prev, email_prefs } : prev))}
+            />
 
             {/* Blocked Users */}
             <Card className="border-orange-100 shadow-lg">

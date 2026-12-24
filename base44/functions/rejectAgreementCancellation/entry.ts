@@ -1,5 +1,8 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.52';
 import { getActiveUser, loadVerifiedAgreement } from '../../shared/moderation.ts';
+import { prepareNotification } from '../../shared/notificationLocalization.ts';
+import { legacyPublicName } from '../../shared/displayName.ts';
+import { sendEventEmail } from '../../shared/email.ts';
 
 // Rejects the other party's pending cancellation request. Pending state is
 // tracked in the server-only CancellationRequest ledger, so only the party the
@@ -47,6 +50,32 @@ export default async function(req) {
         action: 'cancellation_rejected',
         message: 'Cancellation request rejected'
       }]
+    });
+
+    // Tell the member who asked: their request was declined, so work continues.
+    const senderName = legacyPublicName(user.display_name || user.full_name) || 'A member';
+    try {
+      await db.Notification.create(await prepareNotification(db, {
+        user_id: pending.requested_by,
+        type: 'cancellation_decided',
+        title: 'Cancellation declined',
+        message: `${user.full_name} declined the cancellation of the agreement for ${agreement.item_title}`,
+        related_id: agreementId,
+        related_type: 'agreement',
+        link_url: `/chat?agreementId=${agreementId}`,
+        from_user_id: user.id,
+        from_user_name: user.full_name
+      }, { key: 'cancellation_declined', vars: { name: senderName, title: agreement.item_title } }));
+    } catch (e) { /* in-app notification is best-effort */ }
+
+    await sendEventEmail(base44, {
+      eventType: 'cancellation_decided',
+      userId: pending.requested_by,
+      dedupeKey: `cancellation_decided:${agreementId}:rejected`,
+      linkPath: `/chat?agreementId=${agreementId}`,
+      relatedId: agreementId,
+      relatedType: 'agreement',
+      vars: { name: senderName, title: agreement.item_title, outcome: 'rejected' }
     });
 
     return Response.json({ success: true, status: 'rejected' });

@@ -1,0 +1,45 @@
+{
+  "trigger": {
+    "condition": null,
+    "config": {
+      "trigger_type": "scheduled",
+      "events": [],
+      "schedule_mode": "interval",
+      "cron_expression": null,
+      "one_time_date": null,
+      "timezone": "UTC",
+      "interval_value": 30,
+      "interval_unit": "minutes",
+      "interval_anchor": "2026-12-24T18:40:00Z",
+      "ends_type": "never",
+      "ends_on_date": null,
+      "ends_after_count": null
+    }
+  },
+  "description": "Every 30 minutes, retries transactional emails that failed, up to three attempts per email. Each email keeps one delivery record, so a retry can never send twice.",
+  "name": "Retry Failed Emails",
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "retry_failed_emails",
+      "version": "1.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "retry_emails": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "retryFailedEmails",
+            "args": {}
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "Retry failed emails",
+            "description": "Bounded to three attempts"
+          }
+        }
+      }
+    ]
+  }
+}

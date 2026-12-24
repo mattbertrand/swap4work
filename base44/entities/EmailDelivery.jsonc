@@ -1,0 +1,139 @@
+{
+  "name": "EmailDelivery",
+  "type": "object",
+  "properties": {
+    "dedupe_key": {
+      "type": "string",
+      "description": "Unique identifier for one logical email event (for example 'offer_accepted:<negotiationId>'). A row with this key is the only one that can ever deliver it, so retries and repeated events cannot send twice."
+    },
+    "user_id": {
+      "type": "string",
+      "description": "Recipient app-user ID, always derived server-side from the related record."
+    },
+    "recipient_email": {
+      "type": "string",
+      "description": "Account email the message was addressed to at send time (audit only; never supplied by a client)."
+    },
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "negotiation_new",
+        "counter_offer",
+        "offer_accepted",
+        "offer_declined",
+        "message_new",
+        "agreement_confirmation",
+        "cancellation_requested",
+        "cancellation_decided",
+        "work_completed",
+        "exchange_completed",
+        "welcome",
+        "digest",
+        "community"
+      ],
+      "description": "Which email event this delivery belongs to"
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "transactional_essential",
+        "transactional_activity",
+        "marketing_digest",
+        "marketing_community"
+      ],
+      "description": "Delivery category, which decides whether a member preference can suppress it"
+    },
+    "related_id": {
+      "type": "string",
+      "description": "ID of the negotiation, agreement or listing the email is about"
+    },
+    "related_type": {
+      "type": "string",
+      "enum": [
+        "negotiation",
+        "agreement",
+        "item",
+        "user"
+      ],
+      "description": "Type of the related record"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "sent",
+        "failed",
+        "skipped"
+      ],
+      "default": "failed",
+      "description": "Outcome of the latest attempt. 'skipped' means the email was deliberately not sent (duplicate, preference, ineligible recipient, unsubscribed, dry run)."
+    },
+    "attempts": {
+      "type": "integer",
+      "default": 0,
+      "description": "Number of send attempts made for this event"
+    },
+    "last_attempt_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the most recent attempt was made"
+    },
+    "sent_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When delivery succeeded"
+    },
+    "skip_reason": {
+      "type": "string",
+      "description": "Why the email was not sent: duplicate, preference, ineligible, no_recipient, unsubscribed, bounced, spam, dry_run"
+    },
+    "error_code": {
+      "type": "string",
+      "description": "Short provider or exception code for a failed attempt"
+    },
+    "error_message": {
+      "type": "string",
+      "description": "Truncated failure message (never message bodies or personal content)"
+    },
+    "language": {
+      "type": "string",
+      "enum": [
+        "en",
+        "es"
+      ],
+      "description": "Language the email was rendered in"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Server-written copy and in-app path needed to retry this delivery without re-reading the original event"
+    }
+  },
+  "required": [
+    "dedupe_key",
+    "user_id",
+    "event_type",
+    "status"
+  ],
+  "rls": {
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

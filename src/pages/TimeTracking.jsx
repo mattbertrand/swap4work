@@ -149,20 +149,13 @@ export default function TimeTracking() {
   const handleMarkComplete = async () => {
     if (!agreement) return;
 
-    await base44.entities.Agreement.update(agreementId, {
-      status: 'ready_for_handover'
-    });
-
-    // Notify the offerer
-    await base44.functions.invoke('sendNotification', {
-      user_id: agreement.offerer_id,
-      type: 'work_completed',
-      title: 'Work completed!',
-      message: `${displayName(user.full_name)} has completed the work for ${agreement.item_title}. Please review and confirm handover.`,
-      related_id: agreementId,
-      related_type: 'agreement',
-      link_url: createPageUrl(`AgreementDetail?id=${agreementId}`)
-    });
+    // The status change and the offerer's notification + email happen in the
+    // backend, from the stored agreement.
+    const res = await base44.functions.invoke('markWorkComplete', { agreement_id: agreementId });
+    if (res.data?.error) {
+      alert(res.data.error);
+      return;
+    }
 
     queryClient.invalidateQueries(['agreement', agreementId]);
     toast.success('Work marked as complete! Redirecting to handover confirmation...');

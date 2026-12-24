@@ -1,5 +1,7 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.52';
 import { getActiveUser } from '../../shared/moderation.ts';
+import { prepareNotification } from '../../shared/notificationLocalization.ts';
+import { sendEventEmail } from '../../shared/email.ts';
 
 const MESSAGE_TYPES = ['text', 'proposal', 'inspection_request', 'system', 'offer'];
 
@@ -77,6 +79,59 @@ export default async function(req) {
     if (body.item_id) payload.item_id = String(body.item_id);
 
     const message = await db.Message.create(payload);
+
+    // The recipient hears about the message here, not in the browser: the
+    // sender, the recipient and the thread are all taken from the stored
+    // records above. Both channels are best-effort — a delivery problem never
+    // fails the message itself.
+    const threadId = payload.negotiation_id || payload.agreement_id || null;
+    const linkPath = payload.negotiation_id
+      ? `/negotiation?id=${payload.negotiation_id}`
+      : payload.agreement_id ? `/chat?agreementId=${payload.agreement_id}` : '/notifications';
+
+    let threadTitle = '';
+    try {
+      if (payload.negotiation_id) {
+        const rows = await db.Negotiation.filter({ id: payload.negotiation_id });
+        threadTitle = rows[0]?.item_title || '';
+      } else if (payload.agreement_id) {
+        const rows = await db.Agreement.filter({ id: payload.agreement_id });
+        threadTitle = rows[0]?.item_title || '';
+      }
+    } catch (e) { /* title is cosmetic */ }
+
+    try {
+      await db.Notification.create(await prepareNotification(db, {
+        user_id: toUserId,
+        type: 'new_message',
+        title: 'New message',
+        message: `${user.full_name} sent you a message about ${threadTitle}`,
+        related_id: threadId,
+        related_type: payload.negotiation_id ? 'negotiation' : payload.agreement_id ? 'agreement' : null,
+        link_url: linkPath,
+        from_user_id: user.id,
+        from_user_name: user.full_name
+      }, threadTitle
+        ? { key: 'message_about', vars: { name: shortName, title: threadTitle } }
+        : { key: 'new_message', vars: { name: shortName, text: '…' } }));
+    } catch (e) { /* in-app notification is best-effort */ }
+
+    // Aggregation: at most one message email per thread per 30 minutes. The
+    // dedupe key carries the time bucket, so rapid replies add nothing, while a
+    // new conversation after the window sends again. The email never contains
+    // the message text.
+    if (threadId) {
+      const bucket = Math.floor(Date.now() / (30 * 60 * 1000));
+      await sendEventEmail(base44, {
+        eventType: 'message_new',
+        userId: toUserId,
+        dedupeKey: `message_new:${threadId}:${toUserId}:${bucket}`,
+        linkPath,
+        relatedId: threadId,
+        relatedType: payload.negotiation_id ? 'negotiation' : 'agreement',
+        vars: { name: shortName, title: threadTitle }
+      });
+    }
 
     return Response.json({ success: true, message });
   } catch (err) {

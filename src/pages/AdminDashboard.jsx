@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { formatDuration } from "@/lib/duration";
 import { createPageUrl } from "@/utils";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import CommunityAnnouncementCard from "@/components/admin/CommunityAnnouncementCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -203,6 +204,8 @@ export default function AdminDashboard() {
             </CardContent>
           </Card>
         </div>
+
+        <CommunityAnnouncementCard />
 
         {/* Tabs for detailed views */}
         <Tabs defaultValue="users" className="w-full">

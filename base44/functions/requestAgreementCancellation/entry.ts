@@ -1,5 +1,8 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.52';
 import { getActiveUser, loadVerifiedAgreement } from '../../shared/moderation.ts';
+import { prepareNotification } from '../../shared/notificationLocalization.ts';
+import { legacyPublicName } from '../../shared/displayName.ts';
+import { sendEventEmail } from '../../shared/email.ts';
 
 // Records a mutual-cancellation request for a locked agreement in the
 // server-only CancellationRequest ledger. requested_by is derived from the
@@ -65,6 +68,34 @@ export default async function(req) {
         action: 'cancellation_requested',
         message: `${user.full_name} requested cancellation: ${reason}`
       }]
+    });
+
+    // The other party has to decide, so they hear about it in the app and by
+    // email. The recipient comes from the agreement, never from the request.
+    const otherUserId = user.id === agreement.offerer_id ? agreement.worker_id : agreement.offerer_id;
+    const senderName = legacyPublicName(user.display_name || user.full_name) || 'A member';
+    try {
+      await db.Notification.create(await prepareNotification(db, {
+        user_id: otherUserId,
+        type: 'cancellation_requested',
+        title: 'Cancellation requested',
+        message: `${user.full_name} requested to cancel the agreement for ${agreement.item_title}`,
+        related_id: agreementId,
+        related_type: 'agreement',
+        link_url: `/chat?agreementId=${agreementId}`,
+        from_user_id: user.id,
+        from_user_name: user.full_name
+      }, { key: 'cancellation_requested', vars: { name: senderName, title: agreement.item_title } }));
+    } catch (e) { /* in-app notification is best-effort */ }
+
+    await sendEventEmail(base44, {
+      eventType: 'cancellation_requested',
+      userId: otherUserId,
+      dedupeKey: `cancellation_requested:${agreementId}:${requestData.requested_date}`,
+      linkPath: `/chat?agreementId=${agreementId}`,
+      relatedId: agreementId,
+      relatedType: 'agreement',
+      vars: { name: senderName, title: agreement.item_title }
     });
 
     return Response.json({ success: true });

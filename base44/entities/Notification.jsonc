@@ -22,6 +22,8 @@
         "negotiation_closed",
         "item_available",
         "listing_prefs_changed",
+        "cancellation_requested",
+        "cancellation_decided",
         "moderation_resolved",
         "moderation_warning"
       ],

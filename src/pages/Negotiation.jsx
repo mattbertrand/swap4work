@@ -215,20 +215,10 @@ export default function Negotiation() {
         message_type: "text"
       });
 
-      await createNotificationMutation.mutateAsync({
-        user_id: otherUserId,
-        type: 'new_message',
-        title: 'New message',
-        message: `${displayName(user.full_name)} sent you a message about ${negotiation.item_title}`,
-        related_id: negotiationId,
-        related_type: 'negotiation',
-        link_url: createPageUrl(`Negotiation?id=${negotiationId}`),
-        from_user_id: user.id,
-        from_user_name: user.full_name
-      });
-
+      // The recipient's in-app notification and email come from the sendMessage
+      // function, built from the stored message — never from this component.
       await updateLastActivity();
-      console.log('✅ [SEND] Message sent and notification created');
+      console.log('✅ [SEND] Message sent');
     } catch (error) {
       console.error('❌ [SEND] Error in handleSendMessage:', error);
     }
@@ -237,195 +227,55 @@ export default function Negotiation() {
   const handleCounterOffer = async (offerData) => {
     if (!user || !negotiation) return;
 
-    const otherUserId = user.id === negotiation.bidder_id ? negotiation.offerer_id : negotiation.bidder_id;
-
-    console.log('📤 Sending counter offer:', offerData);
-
-    const newHistory = [
-      ...(negotiation.offer_history || []),
-      {
-        offered_by: user.id,
-        offered_by_name: displayName(user.full_name),
-        hours: offerData.hours,
-        work_type: offerData.work_type || "",
-        offered_description: negotiation.offered_description || "",
-        message: offerData.message || "",
-        timestamp: new Date().toISOString()
-      }
-    ];
-
-    await updateNegotiationMutation.mutateAsync({
-      id: negotiationId,
-      data: {
-        counter_offer_hours: offerData.hours,
-        work_type: offerData.work_type || negotiation.work_type,
-        current_offer_by: user.id,
-        offer_history: newHistory,
-        last_activity: new Date().toISOString(),
-        expires_at: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString()
-      }
-    });
-
-    await sendMessageMutation.mutateAsync({
+    // The offer, its message, the recipient's notification and their email are
+    // all produced by the backend from the stored negotiation.
+    const res = await base44.functions.invoke('respondToNegotiation', {
       negotiation_id: negotiationId,
-      from_user_id: user.id,
-      from_user_name: displayName(user.full_name),
-      to_user_id: otherUserId,
-      text: `${displayName(user.full_name)} offered ${formatDuration(offerData.hours)}${offerData.work_type ? ` for ${offerData.work_type}` : ''}${offerData.message ? `\n\n${offerData.message}` : ''}`,
-      message_type: "offer",
-      proposal_hours: offerData.hours
+      action: 'counter',
+      hours: offerData.hours,
+      work_type: offerData.work_type || '',
+      message: offerData.message || ''
     });
-
-    await createNotificationMutation.mutateAsync({
-      user_id: otherUserId,
-      type: 'counter_offer',
-      title: 'New counter offer',
-      message: `${displayName(user.full_name)} offered ${formatDuration(offerData.hours)} for ${negotiation.item_title}`,
-      related_id: negotiationId,
-      related_type: 'negotiation',
-      link_url: createPageUrl(`Negotiation?id=${negotiationId}`),
-      from_user_id: user.id,
-      from_user_name: user.full_name
-    });
-
+    if (res.data?.error) {
+      toast.error(res.data.error);
+      return;
+    }
+    queryClient.invalidateQueries(['negotiation', negotiationId]);
+    refetchMessages();
     toast.success('Counter offer sent!');
   };
 
   const handleAcceptOffer = async () => {
     if (!user || !negotiation) return;
 
-    const agreedHours = negotiation.counter_offer_hours || negotiation.initial_offer_hours;
-
-    console.log('✅ Accepting offer:', agreedHours, 'hours');
-
-    // Accept this negotiation
-    await updateNegotiationMutation.mutateAsync({
-      id: negotiationId,
-      data: {
-        status: 'accepted',
-        agreed_hours: agreedHours
-      }
-    });
-
-    // Close all other active negotiations for this item
-    console.log('🔒 Closing other negotiations for item:', negotiation.item_id);
-    const allNegotiations = await base44.entities.Negotiation.filter({
-      item_id: negotiation.item_id,
-      status: { $in: ['active', 'accepted'] }
-    });
-
-    const otherNegotiations = allNegotiations.filter(n => n.id !== negotiationId);
-    
-    // Close other negotiations and notify users
-    await Promise.all(otherNegotiations.map(async (neg) => {
-      await base44.entities.Negotiation.update(neg.id, { status: 'closed' });
-      
-      // Notify the other user - FIXED LINK
-      const otherUserId = neg.bidder_id === user.id ? neg.offerer_id : neg.bidder_id;
-      await base44.functions.invoke('sendNotification', {
-        user_id: otherUserId,
-        type: 'negotiation_closed',
-        title: 'Negotiation closed',
-        message: `The item owner has accepted another offer for ${negotiation.item_title}`,
-        related_id: neg.id,
-        related_type: 'negotiation',
-        link_url: createPageUrl(`Browse`)
-      });
-    }));
-
-    console.log(`✅ Closed ${otherNegotiations.length} other negotiations`);
-
-    // Notify waitlist users that a negotiation closed (spot may open)
-    console.log('📢 Notifying waitlist users about closed negotiations...');
-    const waitlistUsers = await base44.entities.ItemWaitlist.filter({
-      item_id: negotiation.item_id,
-      notified: false
-    });
-
-    await Promise.all(waitlistUsers.map(async (waitlistEntry) => {
-      await base44.functions.invoke('sendNotification', {
-        user_id: waitlistEntry.user_id,
-        type: 'item_available',
-        title: 'Negotiation spot may be available',
-        message: `A negotiation for ${negotiation.item_title} was closed. You may be able to start negotiating now!`,
-        related_id: negotiation.item_id,
-        related_type: 'item',
-        link_url: createPageUrl(`ItemDetail?id=${negotiation.item_id}`)
-      });
-      await base44.entities.ItemWaitlist.update(waitlistEntry.id, {
-        notified: true,
-        notified_date: new Date().toISOString()
-      });
-    }));
-
-    // Send system message to current negotiation
-    const otherUserId = user.id === negotiation.bidder_id ? negotiation.offerer_id : negotiation.bidder_id;
-    await sendMessageMutation.mutateAsync({
+    // Accepting moves to the server: it records the agreed hours, closes the
+    // listing's other negotiations, starts the agreement record and sends the
+    // other member their in-app notification and email.
+    const res = await base44.functions.invoke('respondToNegotiation', {
       negotiation_id: negotiationId,
-      from_user_id: user.id,
-      from_user_name: displayName(user.full_name),
-      to_user_id: otherUserId,
-      text: `✅ ${displayName(user.full_name)} accepted the offer of ${formatDuration(agreedHours)}!`,
-      message_type: "system"
+      action: 'accept'
     });
-
-    await createNotificationMutation.mutateAsync({
-      user_id: otherUserId,
-      type: 'offer_accepted',
-      title: 'Offer accepted!',
-      message: `${displayName(user.full_name)} accepted your offer of ${formatDuration(agreedHours)} for ${negotiation.item_title}`,
-      related_id: negotiationId,
-      related_type: 'negotiation',
-      link_url: createPageUrl(`Negotiation?id=${negotiationId}`),
-      from_user_id: user.id,
-      from_user_name: user.full_name
-    });
-
+    if (res.data?.error) {
+      toast.error(res.data.error);
+      return;
+    }
+    queryClient.invalidateQueries(['negotiation', negotiationId]);
+    refetchMessages();
     toast.success('Offer accepted! Setting up agreement...');
   };
 
   const handleDeclineOffer = async () => {
     if (!user || !negotiation) return;
 
-    console.log('❌ Declining offer');
-
-    await updateNegotiationMutation.mutateAsync({
-      id: negotiationId,
-      data: { status: 'declined' }
+    const res = await base44.functions.invoke('respondToNegotiation', {
+      negotiation_id: negotiationId,
+      action: 'decline'
     });
-
-    // Notify waitlist users when a negotiation is declined
-    console.log('📢 Notifying waitlist users about declined negotiation...');
-    const waitlistUsers = await base44.entities.ItemWaitlist.filter({
-      item_id: negotiation.item_id,
-      notified: false
-    });
-
-    await Promise.all(waitlistUsers.map(async (waitlistEntry) => {
-      await base44.functions.invoke('sendNotification', {
-        user_id: waitlistEntry.user_id,
-        type: 'item_available',
-        title: 'Negotiation spot available',
-        message: `A negotiation for ${negotiation.item_title} was declined. You can now start negotiating!`,
-        related_id: negotiation.item_id,
-        related_type: 'item',
-        link_url: createPageUrl(`ItemDetail?id=${negotiation.item_id}`)
-      });
-    }));
-
-    const otherUserId = user.id === negotiation.bidder_id ? negotiation.offerer_id : negotiation.bidder_id;
-    await createNotificationMutation.mutateAsync({
-      user_id: otherUserId,
-      type: 'offer_declined',
-      title: 'Offer declined',
-      message: `${displayName(user.full_name)} declined the negotiation for ${negotiation.item_title}`,
-      related_id: negotiationId,
-      related_type: 'negotiation',
-      link_url: createPageUrl("Browse"),
-      from_user_id: user.id,
-      from_user_name: user.full_name
-    });
-
+    if (res.data?.error) {
+      toast.error(res.data.error);
+      return;
+    }
+    queryClient.invalidateQueries(['negotiation', negotiationId]);
     toast.info('Offer declined');
     navigate(createPageUrl("Browse"));
   };

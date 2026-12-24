@@ -1,0 +1,39 @@
+{
+  "name": "Welcome Email",
+  "description": "Sends one welcome email to a member after their first successful sign-in (email verified). Never sent twice and never sent to accounts older than a week.",
+  "trigger": {
+    "config": {
+      "trigger_type": "app_user_auth",
+      "events": [
+        "signup"
+      ]
+    },
+    "condition": "${ .trigger.event_type == \"signup\" }"
+  },
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "welcome_email",
+      "version": "1.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "send_welcome": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "sendWelcomeEmail",
+            "args": {
+              "user_id": "${ .trigger.user_id }"
+            }
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "Send the welcome email",
+            "description": "Once per new member"
+          }
+        }
+      }
+    ]
+  }
+}

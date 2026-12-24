@@ -459,6 +459,33 @@ export const moreEn = {
   "lock.approve": "Approve",
   "lock.in_progress": "Work in Progress",
   "lock.in_progress_desc": "{hours} hours logged. Cancelling now requires mutual agreement and may affect reliability scores.",
+
+  // Email preferences
+  "emailprefs.title": "Email notifications",
+  "emailprefs.intro": "Choose what arrives in your inbox. You can change this anytime.",
+  "emailprefs.activity": "Offers and messages",
+  "emailprefs.activity_note": "New offers, counter-offers, accept or decline decisions, and new messages.",
+  "emailprefs.digest": "Daily marketplace digest",
+  "emailprefs.digest_note": "One email a day with the newest listings near you. Skipped when there is nothing new.",
+  "emailprefs.community": "Community updates",
+  "emailprefs.community_note": "Occasional news about the community and new features.",
+  "emailprefs.essential": "Agreement decisions",
+  "emailprefs.essential_note": "Confirmations, cancellation requests and decisions, and completed exchanges are always emailed so an exchange never stalls.",
+  "emailprefs.always_on": "Always on",
+  "emailprefs.saved": "Email preferences saved",
+  "emailprefs.save_error": "Couldn't save your preference. Please try again.",
+
+  // Unsubscribe page
+  "unsub.checking": "Updating your preferences…",
+  "unsub.done_title": "You're unsubscribed",
+  "unsub.done_body": "You won't receive community emails or the daily digest anymore. Emails about your own exchanges and account still arrive, such as confirmations, cancellation decisions and completed exchanges.",
+  "unsub.preview": "Preview",
+  "unsub.invalid_title": "This link is invalid",
+  "unsub.invalid_body": "The unsubscribe link may have expired or been cut off. Open the link from your most recent email, or change your preferences in your Swap4Work profile.",
+  "unsub.error_title": "Something went wrong",
+  "unsub.error_body": "We couldn't update your preferences right now. Please try again.",
+  "unsub.retry": "Try again",
+  "unsub.footer": "Swap4Work · swap4work.us",
 };
 
 export const moreEs = {
@@ -919,4 +946,31 @@ export const moreEs = {
   "lock.approve": "Aprobar",
   "lock.in_progress": "Trabajo en curso",
   "lock.in_progress_desc": "{hours} horas registradas. Cancelar ahora requiere acuerdo mutuo y puede afectar a las puntuaciones de fiabilidad.",
+
+  // Preferencias de correo
+  "emailprefs.title": "Notificaciones por correo",
+  "emailprefs.intro": "Elige qué quieres recibir en tu correo. Puedes cambiarlo cuando quieras.",
+  "emailprefs.activity": "Ofertas y mensajes",
+  "emailprefs.activity_note": "Ofertas nuevas, contraofertas, decisiones de aceptar o rechazar, y mensajes nuevos.",
+  "emailprefs.digest": "Resumen diario del mercado",
+  "emailprefs.digest_note": "Un correo al día con las publicaciones más nuevas cerca de ti. No se envía si no hay novedades.",
+  "emailprefs.community": "Novedades de la comunidad",
+  "emailprefs.community_note": "Noticias ocasionales sobre la comunidad y funciones nuevas.",
+  "emailprefs.essential": "Decisiones del acuerdo",
+  "emailprefs.essential_note": "Las confirmaciones, las solicitudes y decisiones de cancelación y los intercambios completados siempre se envían por correo para que ningún intercambio se quede detenido.",
+  "emailprefs.always_on": "Siempre activo",
+  "emailprefs.saved": "Preferencias de correo guardadas",
+  "emailprefs.save_error": "No se pudo guardar tu preferencia. Inténtalo de nuevo.",
+
+  // Página de baja
+  "unsub.checking": "Actualizando tus preferencias…",
+  "unsub.done_title": "Ya no recibirás estos correos",
+  "unsub.done_body": "Dejarás de recibir los correos de la comunidad y el resumen diario. Los correos sobre tus propios intercambios y tu cuenta siguen llegando, como confirmaciones, decisiones de cancelación e intercambios completados.",
+  "unsub.preview": "Vista previa",
+  "unsub.invalid_title": "Este enlace no es válido",
+  "unsub.invalid_body": "Puede que el enlace haya caducado o esté incompleto. Abre el enlace de tu correo más reciente o cambia tus preferencias en tu perfil de Swap4Work.",
+  "unsub.error_title": "Algo salió mal",
+  "unsub.error_body": "No pudimos actualizar tus preferencias ahora mismo. Inténtalo de nuevo.",
+  "unsub.retry": "Intentar de nuevo",
+  "unsub.footer": "Swap4Work · swap4work.us",
 };

@@ -20,6 +20,28 @@
       "format": "date-time",
       "description": "UTC timestamp of the member's most recent successful login. Written only by the server-side login recorder; null until the first successful login."
     },
+    "email_prefs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "activity": {
+          "type": "boolean",
+          "default": true,
+          "description": "Email about offers, counter-offers, accept/decline and new messages. Defaults to true when absent."
+        },
+        "digest": {
+          "type": "boolean",
+          "default": true,
+          "description": "Daily marketplace digest of relevant new listings. Defaults to true when absent."
+        },
+        "community": {
+          "type": "boolean",
+          "default": true,
+          "description": "Occasional community announcements. Defaults to true when absent."
+        }
+      },
+      "description": "Email preferences. Essential account and agreement emails (confirmations, cancellation decisions, completed exchanges) are always sent and are not stored here. An absent value means 'on'."
+    },
     "phone": {
       "type": "string",
       "description": "Phone number for verification"

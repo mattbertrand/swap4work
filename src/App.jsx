@@ -21,6 +21,7 @@ import HowItWorks from './pages/HowItWorks';
 import Privacy from './pages/Privacy';
 import CommunityGuidelines from './pages/CommunityGuidelines';
 import EditService from './pages/EditService';
+import Unsubscribe from './pages/Unsubscribe';
 
 const { Pages, Layout, mainPage } = pagesConfig;
 const mainPageKey = mainPage ?? Object.keys(Pages)[0];
@@ -40,6 +41,12 @@ const AuthenticatedApp = () => {
         <div className="w-8 h-8 border-4 border-slate-200 border-t-slate-800 rounded-full animate-spin"></div>
       </div>
     );
+  }
+
+  // Public unsubscribe page: reachable signed out, outside the app layout and
+  // outside any auth gate, so a marketing opt-out never needs a login.
+  if (window.location.pathname.replace(/\/+$/, '') === '/unsubscribe') {
+    return <Unsubscribe />;
   }
 
   // Handle authentication errors
