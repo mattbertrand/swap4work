@@ -101,6 +101,13 @@ export default async function (req) {
             cta_label: lang === 'es' ? 'Visitar Swap4Work' : 'Visit Swap4Work',
             cta_url: `${APP_URL}/`,
             settings_url: `${APP_URL}/profile`,
+            footer_note: lang === 'es'
+              ? 'Recibes este correo porque te uniste a Swap4Work.'
+              : 'You are receiving this email because you joined Swap4Work.',
+            footer_settings_label: lang === 'es' ? 'Preferencias de correo' : 'Email preferences',
+            footer_unsubscribe_label: lang === 'es'
+              ? 'Darte de baja de los correos de la comunidad'
+              : 'Unsubscribe from community emails',
             footer_identity: SENDER_IDENTITY,
           },
         });
