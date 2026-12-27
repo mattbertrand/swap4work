@@ -24,19 +24,33 @@
       "default": 0,
       "description": "How many members of the ordered member list are already finished (fallback resume position when the cursor member no longer exists)"
     },
+    "window_start": {
+      "type": "string",
+      "description": "Listing created_date lower bound this run scans from. Pinned on the first invocation so a resumed scan paginates exactly the query it started with."
+    },
     "listing_cursor": {
       "type": "string",
-      "description": "Pagination cursor of the listing scan in progress. Written while the eligible listing set is read page by page, cleared once the scan reached its end."
+      "description": "Pagination cursor of the last COMMITTED listing page. It only moves after that page's candidates are persisted in DigestCandidate, so a resumed run never skips a page it did not stage. Cleared once the scan reaches the end."
     },
     "listing_scan_done": {
       "type": "boolean",
       "default": false,
-      "description": "True only once a complete scan of the eligible listing set finished in an invocation. The run is never marked completed before this is true."
+      "description": "True only once a complete scan of the eligible listing set finished. The run is never marked completed before this is true."
     },
     "listing_scanned": {
       "type": "integer",
       "default": 0,
-      "description": "Eligible listings collected by the most recent listing scan"
+      "description": "Listings read by the scan so far, across every invocation of this run"
+    },
+    "listing_pages": {
+      "type": "integer",
+      "default": 0,
+      "description": "Listing pages read by the scan so far, across every invocation of this run"
+    },
+    "candidate_count": {
+      "type": "integer",
+      "default": 0,
+      "description": "Eligible listings recovered from DigestCandidate once the scan was complete"
     },
     "lease_owner": {
       "type": "string",

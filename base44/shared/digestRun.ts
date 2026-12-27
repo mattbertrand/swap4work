@@ -12,6 +12,11 @@
 // continues instead of skipping the rest of the community, and an overlapping
 // invocation cannot start while the current lease is live.
 //
+// The listing scan is checkpointed the same way, and its results are persisted
+// (DigestCandidate) rather than kept only in memory: each scanned page is written
+// before the cursor advances, so a run that stops mid-scan resumes from the last
+// committed page with every listing it had already collected still available.
+//
 // The app allows 140 entity requests per minute per caller, so a run does not
 // read per member: block lists, moderation flags and recent digest history are
 // loaded once per invocation, and a rate-limit error stops the run at the last
@@ -19,6 +24,13 @@
 
 import { digestAreas, matchesMember, digestVariables, MAX_DIGEST_LISTINGS } from './digest.ts';
 import { loadEmailRecipient, preferenceAllows, deliverTemplate, newToken } from './email.ts';
+import {
+  stageCandidatePage,
+  loadStagedCandidates,
+  listingFromCandidate,
+  deleteStagedCandidates,
+  purgeStagedCandidates,
+} from './digestCandidates.ts';
 
 const MEMBER_PAGE = 50;
 const LISTING_PAGE = 200;
@@ -180,8 +192,70 @@ async function revalidateListings(db, listings) {
   return listings.map((l) => usable.get(l.id)).filter(Boolean);
 }
 
+// One committed scan step. Reads one page of the eligible listing set, persists
+// that page's candidates, and only then moves the DigestRun checkpoint. If the
+// write throws, the cursor stays where it was and the page is scanned again next
+// time rather than being skipped; if the invocation's page/time budget runs out,
+// the checkpoint is already durable and the next invocation continues from it.
+async function stageListingScan(db, opts: {
+  day: string;
+  token: string;
+  windowStart: string;
+  startCursor?: string | null;
+  startScanned?: number;
+  startPages?: number;
+}) {
+  const started = Date.now();
+  let cursor = opts.startCursor || null;
+  let scanned = Number(opts.startScanned) || 0;
+  let pageCount = Number(opts.startPages) || 0;
+  let pages = 0;
+  let staged = 0;
+
+  for (;;) {
+    const page = await db.Item.filter(
+      { status: 'active', created_date: { $gte: opts.windowStart } },
+      { sort: '-created_date', limit: LISTING_PAGE, ...(cursor ? { cursor } : {}) }
+    );
+    const rows = pageRows(page);
+    const eligible = rows.filter((listing) => !listing.is_hidden && listing.offerer_id);
+
+    // Persist before advancing: the cursor must never move past data that was
+    // not committed, or a resumed run would skip listings it never staged.
+    const result = await stageCandidatePage(db, opts.day, eligible);
+    staged += result.staged;
+
+    pages += 1;
+    scanned += rows.length;
+    pageCount += 1;
+    const next = page?.next_cursor || null;
+    const done = !page?.has_more || !next;
+
+    // Guarded by the lease owner: a worker whose lease was taken over can never
+    // move the checkpoint of the run that replaced it.
+    await db.DigestRun.updateMany(
+      { day: opts.day, status: 'running', lease_owner: opts.token },
+      {
+        $set: {
+          listing_cursor: done ? null : next,
+          listing_scan_done: done,
+          listing_scanned: scanned,
+          listing_pages: pageCount,
+          updated_at: new Date().toISOString(),
+        },
+      }
+    );
+
+    if (done) return { done: true, pages, scanned, staged };
+    cursor = next;
+    if (pages >= LISTING_SCAN_MAX_PAGES || Date.now() - started > LISTING_SCAN_MAX_MS) {
+      return { done: false, pages, scanned, staged };
+    }
+  }
+}
+
 // One DigestRun row per Pacific day is both the run's lock and its checkpoint.
-async function claimRun(db, day, token) {
+async function claimRun(db, day, token, windowStart) {
   const nowIso = new Date().toISOString();
   const leaseEnd = new Date(Date.now() + RUN_LEASE_MS).toISOString();
   let run = (await db.DigestRun.filter({ day }))[0];
@@ -196,6 +270,9 @@ async function claimRun(db, day, token) {
         listing_cursor: null,
         listing_scan_done: false,
         listing_scanned: 0,
+        listing_pages: 0,
+        candidate_count: 0,
+        window_start: windowStart || null,
         batches: 0,
         processed: 0,
         sent: 0,
@@ -395,7 +472,7 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
   }
 
   const token = newToken();
-  const claim = await claimRun(db, day, token);
+  const claim = await claimRun(db, day, token, windowStart);
   if (claim.status === 'completed') {
     return { success: true, day, already_completed: true, has_more: false };
   }
@@ -406,6 +483,102 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
   // another listing scan, and leave the run resumable rather than completed.
   if ((claim.run?.batches || 0) >= MAX_BATCHES_PER_DAY) {
     return { success: true, day, stopped: 'batch_cap_reached', has_more: true };
+  }
+
+  let run = claim.run;
+
+  // Staged candidates for earlier days belong to runs that can no longer be
+  // resumed: drop them so the staging table stays bounded.
+  try {
+    await purgeStagedCandidates(db, day);
+  } catch (e) {
+    // Housekeeping only: it never blocks the run.
+  }
+
+  // The scan window is pinned on the run so a resumed invocation paginates
+  // exactly the query the scan started with.
+  let scanWindow = run.window_start || null;
+  if (!scanWindow) {
+    scanWindow = windowStart;
+    try {
+      await db.DigestRun.updateMany(
+        { day, status: 'running' },
+        { $set: { window_start: scanWindow, updated_at: new Date().toISOString() } }
+      );
+    } catch (e) {
+      // Falling back to the freshly computed window only shifts the scan by minutes.
+    }
+  }
+
+  // Step 1: finish the listing scan, one durably staged page at a time. Each
+  // page's candidates are written before the checkpoint moves, so a resumed run
+  // continues from the last committed page with everything it already collected.
+  if (!run.listing_scan_done) {
+    let scan;
+    try {
+      scan = await stageListingScan(db, {
+        day,
+        token,
+        windowStart: scanWindow,
+        startCursor: run.listing_cursor,
+        startScanned: run.listing_scanned,
+        startPages: run.listing_pages,
+      });
+    } catch (e) {
+      return {
+        success: true,
+        day,
+        stopped: isRateLimit(e) ? 'listing_rate_limited' : 'listing_staging_failed',
+        last_error: String(e?.message || e).slice(0, 200),
+        listing_cursor: run.listing_cursor || null,
+        has_more: true,
+      };
+    }
+    if (!scan.done) {
+      // The checkpoint is already committed, so hand the lease back instead of
+      // holding it: the continuation invocation picks the scan up at its next
+      // tick rather than waiting for the lease to lapse. claimRun still admits
+      // exactly one worker at a time.
+      try {
+        await db.DigestRun.updateMany(
+          { day, status: 'running', lease_owner: token },
+          { $set: { lease_expires_at: new Date().toISOString() } }
+        );
+      } catch (e) {
+        // Worst case the continuation waits for the lease to lapse.
+      }
+      return {
+        success: true,
+        day,
+        stopped: 'listing_scan_incomplete',
+        listing_scanned: scan.scanned,
+        pages_this_invocation: scan.pages,
+        candidates_staged: scan.staged,
+        has_more: true,
+      };
+    }
+  }
+
+  // Re-read the run: it holds the scan checkpoint written above, and confirms the
+  // lease is still ours before a single member is processed.
+  run = (await db.DigestRun.filter({ day }))[0];
+  if (!run || run.lease_owner !== token) {
+    return { success: true, day, stopped: 'lease_lost', has_more: true };
+  }
+
+  // Step 2: rebuild the complete candidate set from what the scan staged, across
+  // every invocation that took part in it.
+  let candidates;
+  try {
+    candidates = (await loadStagedCandidates(db, day)).map(listingFromCandidate);
+  } catch (e) {
+    return {
+      success: true,
+      day,
+      stopped: 'candidate_read_failed',
+      last_error: String(e?.message || e).slice(0, 200),
+      has_more: true,
+    };
   }
 
   // Read once per invocation instead of once per member: the app allows 140
@@ -431,69 +604,15 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
     };
   }
 
-  // The eligible listing set is read completely before any member is processed:
-  // a partial scan is never used as the dataset. When the scan budget runs out,
-  // the cursor is saved, nothing is sent, and the run stays resumable.
-  let scan;
-  try {
-    scan = await loadCandidates(db, windowStart, {
-      onProgress: async (progress) => {
-        await db.DigestRun.updateMany(
-          { day, status: 'running' },
-          {
-            $set: {
-              listing_cursor: progress.cursor || null,
-              listing_scanned: progress.scanned,
-              listing_scan_done: false,
-              updated_at: new Date().toISOString(),
-            },
-          }
-        );
-      },
-    });
-  } catch (e) {
-    return {
-      success: true,
-      day,
-      stopped: isRateLimit(e) ? 'listing_rate_limited' : 'listing_read_failed',
-      last_error: String(e?.message || e).slice(0, 200),
-      has_more: true,
-    };
-  }
-
-  if (!scan.complete) {
-    try {
-      await db.DigestRun.updateMany(
-        { day, status: 'running' },
-        {
-          $set: {
-            listing_cursor: scan.cursor || null,
-            listing_scanned: scan.candidates.length,
-            listing_scan_done: false,
-            last_error: 'listing_scan_incomplete',
-            updated_at: new Date().toISOString(),
-          },
-        }
-      );
-    } catch (e) {
-      // The saved cursor is a convenience; the run stays incomplete either way.
-    }
-    return {
-      success: true,
-      day,
-      stopped: 'listing_scan_incomplete',
-      listing_scanned: scan.candidates.length,
-      has_more: true,
-    };
-  }
-
-  const candidates = scan.candidates;
   const context = { candidates, day, blockedIndex, flagged, seenKeys, lastSent };
-
-  const run = claim.run;
   let skip = run.cursor_skip || 0;
   let lastCursor = run.cursor || null;
   let batches = run.batches || 0;
+  // The per-invocation budget is measured on THIS invocation. `batches` is the
+  // run's cumulative count (used by the daily cap), so comparing it here would
+  // stop every resumed invocation immediately and no run past the first
+  // invocation's budget could ever finish.
+  let batchesThisInvocation = 0;
   let processed = run.processed || 0;
   let sent = run.sent || 0;
   let skipped = run.skipped || 0;
@@ -506,14 +625,15 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
   const saveProgress = async (finished: boolean) => {
     const nowIso = new Date().toISOString();
     await db.DigestRun.updateMany(
-      { day, status: 'running' },
+      { day, status: 'running', lease_owner: token },
       {
         $set: {
           cursor_skip: skip,
           cursor: lastCursor,
           listing_cursor: null,
           listing_scan_done: true,
-          listing_scanned: candidates.length,
+          listing_scanned: run.listing_scanned || candidates.length,
+          candidate_count: candidates.length,
           batches,
           processed,
           sent,
@@ -531,7 +651,7 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
 
   for (;;) {
     const outOfTime = Date.now() - startedAt > MAX_RUNTIME_MS;
-    const batchCap = batches >= MAX_BATCHES_PER_INVOCATION;
+    const batchCap = batchesThisInvocation >= MAX_BATCHES_PER_INVOCATION;
     const dayCap = batches >= MAX_BATCHES_PER_DAY;
     if (dayCap) {
       // The daily work budget is spent while members remain, so the run must
@@ -597,6 +717,7 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
     }
 
     batches += 1;
+    batchesThisInvocation += 1;
     try {
       await saveProgress(false);
     } catch (e) {
@@ -616,6 +737,15 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
 
   await saveProgress(!hasMore);
 
+  if (!hasMore) {
+    // The run can never be resumed, so its staged candidates are never read again.
+    try {
+      await deleteStagedCandidates(db, day);
+    } catch (e) {
+      // Leftovers are purged by the next day's run.
+    }
+  }
+
   return {
     success: true,
     day,
@@ -623,6 +753,7 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
     members_considered: processed,
     candidates: candidates.length,
     listing_scan_done: true,
+    listing_scanned: run.listing_scanned || candidates.length,
     sent,
     skipped,
     failed,

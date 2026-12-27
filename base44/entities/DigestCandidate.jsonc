@@ -1,0 +1,96 @@
+{
+  "name": "DigestCandidate",
+  "type": "object",
+  "properties": {
+    "run_day": {
+      "type": "string",
+      "description": "Pacific calendar day (YYYY-MM-DD) of the DigestRun this candidate was staged for. Candidates are only ever read back for their own day."
+    },
+    "candidate_key": {
+      "type": "string",
+      "description": "Deterministic identity of one staged listing for one run: '<run_day>:<item_id>'. Re-staging the same page after an interruption matches this key and creates no new row."
+    },
+    "item_id": {
+      "type": "string",
+      "description": "Listing (Item) this candidate stands for. The listing is re-read from this id immediately before it is included in an email."
+    },
+    "offerer_id": {
+      "type": "string",
+      "description": "Owner of the listing at scan time, used to exclude a member's own listings and blocked members"
+    },
+    "listing_created_at": {
+      "type": "string",
+      "description": "Listing created_date at scan time, used for the 'new since' window"
+    },
+    "listing_type": {
+      "type": "string",
+      "enum": [
+        "item",
+        "service"
+      ],
+      "description": "Snapshot of the listing type"
+    },
+    "title": {
+      "type": "string",
+      "description": "Snapshot of the listing title"
+    },
+    "description": {
+      "type": "string",
+      "description": "Snapshot of the listing description"
+    },
+    "category": {
+      "type": "string",
+      "description": "Snapshot of the listing category"
+    },
+    "location": {
+      "type": "string",
+      "description": "Public 'City, ST' used for area matching (never a street address)"
+    },
+    "latitude": {
+      "type": "number",
+      "description": "Listing latitude for the 50-mile radius match, when known"
+    },
+    "longitude": {
+      "type": "number",
+      "description": "Listing longitude for the 50-mile radius match, when known"
+    },
+    "photos": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Snapshot of the first listing photos"
+    },
+    "cover_image": {
+      "type": "string",
+      "description": "Snapshot of the listing cover image"
+    }
+  },
+  "required": [
+    "run_day",
+    "candidate_key",
+    "item_id"
+  ],
+  "rls": {
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}
