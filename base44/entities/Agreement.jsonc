@@ -203,6 +203,13 @@
       },
       "default": [],
       "description": "Audit trail of agreement events"
+    },
+    "hidden_for": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "User IDs who removed this agreement from their own list. Per member only: the record, its history and the other participant's view are untouched. Written by the hideFromMyAgreements backend function."
     }
   },
   "required": [
@@ -258,19 +265,9 @@
       ]
     },
     "delete": {
-      "$or": [
-        {
-          "data.offerer_id": "{{user.id}}"
-        },
-        {
-          "data.worker_id": "{{user.id}}"
-        },
-        {
-          "user_condition": {
-            "role": "admin"
-          }
-        }
-      ]
+      "user_condition": {
+        "role": "admin"
+      }
     }
   }
 }
