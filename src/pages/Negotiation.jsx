@@ -114,13 +114,6 @@ export default function Negotiation() {
     }
   });
 
-  const createAgreementMutation = useMutation({
-    mutationFn: (data) => base44.entities.Agreement.create(data),
-    onSuccess: () => {
-      queryClient.invalidateQueries(['negotiation', negotiationId]);
-    }
-  });
-
   const createNotificationMutation = useMutation({
     mutationFn: async (data) => {
       // Sender identity is set server-side by the sendNotification function
@@ -283,131 +276,36 @@ export default function Negotiation() {
   const handleConfirmAgreement = async () => {
     if (!user || !negotiation) return;
 
-    console.log('🚀 [CONFIRM] Starting agreement confirmation');
-    const isOfferer = user.id === negotiation.offerer_id;
-
-    const existingAgreements = await base44.entities.Agreement.filter({ 
-      item_id: negotiation.item_id,
-      status: { $in: ['proposed', 'locked', 'in_progress'] }
+    // Confirming the terms, locking the agreement, reserving the listing and
+    // converting the negotiation are one server-authorized transition. The
+    // browser only names the negotiation: the participant, their confirmation
+    // field and every side effect are derived from stored records.
+    const res = await base44.functions.invoke('confirmAgreementTerms', {
+      negotiation_id: negotiationId
     });
-
-    console.log('🔍 [CONFIRM] Existing agreements:', existingAgreements);
-
-    // Check if agreement was cancelled by other party
-    const cancelledAgreements = await base44.entities.Agreement.filter({
-      item_id: negotiation.item_id,
-      status: 'cancelled'
-    });
-    if (cancelledAgreements.length > 0 && existingAgreements.length === 0) {
-      toast.error('This agreement was cancelled by the other party.');
+    if (res.data?.error) {
+      toast.error(res.data.error);
       queryClient.invalidateQueries(['negotiation', negotiationId]);
       return;
     }
 
-    let agreement = existingAgreements[0];
+    queryClient.invalidateQueries(['negotiation', negotiationId]);
 
-    if (!agreement) {
-      console.log('🆕 [CONFIRM] Creating new agreement...');
-      agreement = await createAgreementMutation.mutateAsync({
-        item_id: negotiation.item_id,
-        item_title: negotiation.item_title,
-        offerer_id: negotiation.offerer_id,
-        offerer_name: negotiation.offerer_name,
-        worker_id: negotiation.bidder_id,
-        worker_name: negotiation.bidder_name,
-        agreed_hours: negotiation.agreed_hours,
-        task_description: negotiation.work_type || "",
-        status: 'proposed',
-        offerer_agreed: isOfferer,
-        worker_agreed: !isOfferer,
-        // Exchange snapshot — survives later listing edits
-        target_listing_type: item?.listing_type || null,
-        offer_mode: negotiation.offer_mode || (negotiation.offered_listing_id ? 'listing' : 'custom'),
-        offered_description: negotiation.offered_description || null,
-        offered_listing_id: negotiation.offered_listing_id || null,
-        offered_listing_title: negotiation.offered_listing_title || null,
-        offered_listing_type: negotiation.offered_listing_type || null
-      });
-      console.log('✅ [CONFIRM] Agreement created:', agreement);
-      console.log('🆔 [CONFIRM] Agreement ID:', agreement?.id);
-    } else {
-      console.log('🔄 [CONFIRM] Updating existing agreement:', agreement.id);
-      const updateData = isOfferer 
-        ? { offerer_agreed: true }
-        : { worker_agreed: true };
-      await base44.entities.Agreement.update(agreement.id, updateData);
-      
-      const updated = await base44.entities.Agreement.filter({ id: agreement.id });
-      agreement = updated[0];
-      console.log('✅ [CONFIRM] Agreement updated:', agreement);
-    }
-
-    console.log('👥 [CONFIRM] Checking confirmations - offerer:', agreement.offerer_agreed, 'worker:', agreement.worker_agreed);
-
-    if (agreement.offerer_agreed && agreement.worker_agreed) {
-      console.log('🎉 [CONFIRM] Both parties confirmed! Locking agreement...');
-      
+    if (res.data?.both_confirmed) {
       confetti({
         particleCount: 100,
         spread: 70,
         origin: { y: 0.6 }
       });
 
-      await base44.entities.Agreement.update(agreement.id, {
-        status: 'locked',
-        is_locked: true,
-        start_date: new Date().toISOString()
-      });
+      if (res.data?.partial) {
+        toast.error('Agreement confirmed, but finalizing the listing failed. Reload and confirm again.');
+      }
 
-      await base44.entities.Item.update(negotiation.item_id, {
-        is_reserved: true,
-        reserved_for_agreement_id: agreement.id,
-        status: 'locked'
-      });
-
-      await updateNegotiationMutation.mutateAsync({
-        id: negotiationId,
-        data: { status: 'converted' }
-      });
-
-      // Notify users on waitlist
-      console.log('📢 Notifying waitlist users...');
-      const waitlistUsers = await base44.entities.ItemWaitlist.filter({
-        item_id: negotiation.item_id,
-        notified: false
-      });
-
-      await Promise.all(waitlistUsers.map(async (waitlistEntry) => {
-        await createNotificationMutation.mutateAsync({
-          user_id: waitlistEntry.user_id,
-          type: 'item_available',
-          title: 'Item now in progress',
-          message: `The item "${negotiation.item_title}" is now in progress. You will be notified if it becomes available again.`,
-          related_id: negotiation.item_id,
-          related_type: 'item',
-          link_url: createPageUrl(`ItemDetail?id=${negotiation.item_id}`),
-          from_user_id: user.id,
-          from_user_name: 'Swap4Work'
-        });
-
-        await base44.entities.ItemWaitlist.update(waitlistEntry.id, {
-          notified: true,
-          notified_date: new Date().toISOString()
-        });
-      }));
-
-      console.log("🔗 [CONFIRM] Attempting to redirect with agreement ID:", agreement.id);
-      
-      const verifyAgreement = await base44.entities.Agreement.filter({ id: agreement.id });
-      console.log("✅ [CONFIRM] Agreement verification:", verifyAgreement[0]);
-      
       setTimeout(() => {
-        const url = createPageUrl(`TimeTracking?agreementId=${agreement.id}`);
-        console.log("🚀 [CONFIRM] Redirecting to:", url);
-        navigate(url);
+        navigate(createPageUrl(`TimeTracking?agreementId=${res.data.agreement_id}`));
       }, 2000);
     } else {
-      console.log('⏳ [CONFIRM] Waiting for other party to confirm');
       setHasConfirmed(true);
       toast.success('Agreement confirmed! Waiting for other party...');
     }

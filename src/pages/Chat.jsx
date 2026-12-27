@@ -14,6 +14,7 @@ import { useBlockedUsers } from "@/hooks/useBlockedUsers";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Badge } from "@/components/ui/badge";
 import { format } from "date-fns";
+import { toast } from "sonner";
 import AgreementLockBanner from "../components/agreement/AgreementLockBanner";
 import CancellationModal from "../components/agreement/CancellationModal";
 
@@ -141,34 +142,19 @@ export default function Chat() {
   const handleAcceptAgreement = async () => {
     if (!user || !agreement) return;
 
-    const isWorker = user.id === agreement.worker_id;
-    const updateData = isWorker 
-      ? { worker_agreed: true }
-      : { offerer_agreed: true };
+    // Confirmation and locking are server-authorized; the browser only names the
+    // agreement and never decides the participant, field or state.
+    const res = await base44.functions.invoke('confirmAgreementTerms', {
+      agreement_id: agreementId
+    });
+    if (res.data?.error) {
+      toast.error(res.data.error);
+      return;
+    }
 
-    await updateAgreementMutation.mutateAsync({ id: agreementId, data: updateData });
+    queryClient.invalidateQueries(['agreement', agreementId]);
 
-    const updated = await base44.entities.Agreement.filter({ id: agreementId });
-    const updatedAgreement = updated[0];
-    
-    if (updatedAgreement.worker_agreed && updatedAgreement.offerer_agreed) {
-      // Lock the agreement and reserve the item
-      const lockData = {
-        status: 'locked',
-        is_locked: true,
-        start_date: new Date().toISOString(),
-        history: addToHistory('agreement_locked', 'Agreement locked - work can now begin')
-      };
-      
-      await updateAgreementMutation.mutateAsync({ id: agreementId, data: lockData });
-      
-      // Reserve the item
-      await base44.entities.Item.update(updatedAgreement.item_id, {
-        is_reserved: true,
-        reserved_for_agreement_id: agreementId,
-        status: 'locked'
-      });
-      
+    if (res.data?.both_confirmed) {
       navigate(createPageUrl(`TimeTracking?agreementId=${agreementId}`));
     }
   };

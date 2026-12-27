@@ -1,0 +1,54 @@
+{
+  "name": "AgreementTermsConfirmation",
+  "type": "object",
+  "properties": {
+    "agreement_id": {
+      "type": "string",
+      "description": "Agreement whose terms this participant confirmed"
+    },
+    "user_id": {
+      "type": "string",
+      "description": "Participant who confirmed the terms, derived from the session by the confirmAgreementTerms function"
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "offerer",
+        "worker"
+      ],
+      "description": "Which side of the agreement the confirming participant is, derived server-side from the stored record"
+    },
+    "confirmed_date": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the confirmation was recorded"
+    }
+  },
+  "required": [
+    "agreement_id",
+    "user_id",
+    "role"
+  ],
+  "rls": {
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

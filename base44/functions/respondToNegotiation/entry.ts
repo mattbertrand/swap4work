@@ -225,6 +225,28 @@ export default async function (req) {
           offered_listing_title: negotiation.offered_listing_title || null,
           offered_listing_type: negotiation.offered_listing_type || null
         });
+
+        // Acceptance IS this participant's terms confirmation. It is recorded in
+        // the server-only ledger that confirmAgreementTerms trusts, so only the
+        // other participant's confirmation is still needed.
+        try {
+          await db.AgreementTermsConfirmation.create({
+            agreement_id: agreement.id,
+            user_id: user.id,
+            role: isOfferer ? 'offerer' : 'worker',
+            confirmed_date: new Date().toISOString()
+          });
+        } catch (e) {
+          // Without the ledger row this first confirmation would be invisible to
+          // the transition, so the display mirror is cleared and the member can
+          // confirm from the agreement page instead.
+          try {
+            await db.Agreement.update(
+              agreement.id,
+              isOfferer ? { offerer_agreed: false } : { worker_agreed: false }
+            );
+          } catch (e2) { /* best-effort */ }
+        }
       }
     } catch (e) { /* the agreement can still be created from the negotiation page */ }
 

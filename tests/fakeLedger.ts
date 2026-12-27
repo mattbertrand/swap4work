@@ -91,6 +91,12 @@ export function fakeDb() {
           coll(name).push(row);
           return { ...row };
         },
+        async delete(id: string) {
+          const index = coll(name).findIndex((r) => r.id === id);
+          if (index < 0) throw new Error(`row not found: ${id}`);
+          coll(name).splice(index, 1);
+          return { deleted: true };
+        },
       };
     },
   };
