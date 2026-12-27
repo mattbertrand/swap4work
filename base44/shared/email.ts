@@ -5,10 +5,17 @@
 // with an atomic conditional update, so of two workers racing for the same
 // event exactly one gets `updated: 1` and the other sends nothing.
 //
-// Base44 entities have no unique constraints, so uniqueness of the dedupe_key
-// is not enforced by the database. Two concurrent creates can therefore produce
-// two rows for one event; an owner election (the earliest row wins, the loser
-// marks itself as a duplicate) converges them back to one sender.
+// Base44 entities have no unique constraints and no atomic create-if-absent, so
+// uniqueness of the dedupe_key cannot be enforced by the database. Deduplication
+// is therefore fail-closed convergence, not a guarantee:
+//   1. the earliest row for a key is the canonical owner; duplicate rows are
+//      retired as `skipped/duplicate`;
+//   2. that canonical row is claimed with an atomic conditional update;
+//   3. immediately before the provider call, ownership is re-confirmed and the
+//      send is abandoned when another row for the key could still dispatch.
+// A duplicate row created by a racing worker that is still not visible to that
+// check cannot be detected. Exactly-once delivery would need a platform-enforced
+// unique index (or an atomic create-if-absent) on dedupe_key.
 //
 // The provider has no documented idempotency key, so acceptance cannot be
 // reconciled. A thrown provider error is therefore AMBIGUOUS: the message may
@@ -27,6 +34,12 @@ export const MAX_ATTEMPTS = 3;
 // A worker owns a claimed delivery for this long. Past it, the retry sweep may
 // recover the row — but only decides retry-vs-hold from the send_state marker.
 export const CLAIM_LEASE_MS = 5 * 60 * 1000;
+
+// How long the pre-dispatch ownership check waits for a duplicate row of the
+// same event to become visible and be retired before it gives up and sends
+// nothing. Two re-checks keep the added latency off the happy path.
+const OWNERSHIP_SETTLE_MS = 900;
+const OWNERSHIP_RECHECKS = 2;
 
 // Legitimate sender identity shown in every email footer. Add the business's
 // postal address here when it is confirmed — CAN-SPAM requires one.
@@ -330,6 +343,67 @@ function pageRows(page: any) {
   return Array.isArray(page) ? page : (page?.items || []);
 }
 
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Every row that belongs to one logical event. There should be exactly one, but
+// a race can leave more, which is what the ownership checks below resolve.
+async function rowsForKey(db: any, dedupeKey: string) {
+  return pageRows(await db.EmailDelivery.filter({ dedupe_key: dedupeKey }));
+}
+
+// Deterministic owner: the earliest row wins, ties broken by id, so every
+// worker that sees the same rows elects the same owner.
+function canonicalOf(rows: any[]) {
+  return rows.slice().sort(byCreated)[0];
+}
+
+function isRetired(row: any) {
+  return row.status === 'skipped' && row.skip_reason === 'duplicate';
+}
+
+/**
+ * Retires one duplicate row. Only a row nobody is working on is touched: a
+ * claimed, sent or held row is left exactly as it is, and the caller then fails
+ * closed instead of guessing.
+ */
+async function retireDuplicateRow(db: any, row: any) {
+  if (!row || isRetired(row)) return false;
+  if (row.status !== 'pending' && row.status !== 'failed') return false;
+  const res = await db.EmailDelivery.updateMany(
+    { id: row.id, status: row.status },
+    { $set: { status: 'skipped', outcome: 'suppressed', skip_reason: 'duplicate', hold_reason: null } }
+  );
+  return res.updated === 1;
+}
+
+/**
+ * Pre-dispatch ownership gate. Confirms this row is the single owner of the
+ * event immediately before the provider call, and returns false (send nothing)
+ * when any other row for the same dedupe_key could still dispatch.
+ *
+ * This is convergence, not a database guarantee: Base44 cannot enforce one row
+ * per dedupe_key, so a duplicate created by a racing worker that is still not
+ * visible here cannot be detected.
+ */
+async function verifyEventOwnership(db: any, row: any) {
+  for (let attempt = 0; attempt <= OWNERSHIP_RECHECKS; attempt += 1) {
+    const rows = await rowsForKey(db, row.dedupe_key);
+    // Same election basis as claimDelivery: retired duplicates do not compete.
+    const active = rows.filter((r: any) => !isRetired(r));
+    const canonical = canonicalOf(active);
+    if (!canonical || canonical.id !== row.id) return false;
+    const others = active.filter((r: any) => r.id !== row.id);
+    if (others.length === 0) return true;
+    // A duplicate is visible but still able to send: retire what is safe to
+    // retire, then give the rest one settle window before giving up.
+    for (const other of others) await retireDuplicateRow(db, other);
+    if (attempt < OWNERSHIP_RECHECKS) await sleep(OWNERSHIP_SETTLE_MS);
+  }
+  return false;
+}
+
 /**
  * Atomically claims the delivery for one logical event.
  *
@@ -350,20 +424,23 @@ export async function claimDelivery(db: any, spec: {
 }) {
   const nowIso = new Date().toISOString();
   const rows = pageRows(await db.EmailDelivery.filter({ dedupe_key: spec.dedupeKey }));
+  // Retired duplicates belong to the event but no longer represent it, so they
+  // never decide the outcome of a later claim.
+  const active = rows.filter((r: any) => !isRetired(r));
 
-  if (rows.some((r: any) => r.status === 'sent')) return { claimed: false, reason: 'duplicate' };
-  if (rows.some((r: any) => r.status === 'held')) return { claimed: false, reason: 'held' };
-  if (rows.some((r: any) => r.status === 'skipped')) return { claimed: false, reason: 'skipped' };
-  if (rows.some((r: any) => (r.attempts || 0) >= MAX_ATTEMPTS)) return { claimed: false, reason: 'max_attempts' };
+  if (active.some((r: any) => r.status === 'sent')) return { claimed: false, reason: 'duplicate' };
+  if (active.some((r: any) => r.status === 'held')) return { claimed: false, reason: 'held' };
+  if (active.some((r: any) => r.status === 'skipped')) return { claimed: false, reason: 'skipped' };
+  if (active.some((r: any) => (r.attempts || 0) >= MAX_ATTEMPTS)) return { claimed: false, reason: 'max_attempts' };
 
-  const processing = rows.filter((r: any) => r.status === 'processing');
+  const processing = active.filter((r: any) => r.status === 'processing');
   const live = processing.find((r: any) => !r.claim_expires_at || r.claim_expires_at > nowIso);
   if (live) return { claimed: false, reason: 'in_flight' };
   // A stale claim that may already have reached the provider is ambiguous: it
   // waits for an administrator and is never claimed again.
   if (processing.some((r: any) => r.send_state === 'dispatched')) return { claimed: false, reason: 'ambiguous' };
 
-  let row = rows.slice().sort(byCreated)[0];
+  let row = canonicalOf(active);
   if (!row) {
     row = await db.EmailDelivery.create({
       dedupe_key: spec.dedupeKey,
@@ -381,13 +458,15 @@ export async function claimDelivery(db: any, spec: {
     });
     // Two concurrent creates can produce two rows for one event (no unique
     // constraint exists). The earliest row owns the event; the loser retires.
-    const fresh = pageRows(await db.EmailDelivery.filter({ dedupe_key: spec.dedupeKey }));
-    const owner = fresh.slice().sort(byCreated)[0];
+    const owner = canonicalOf(await rowsForKey(db, spec.dedupeKey));
     if (owner && owner.id !== row.id) {
-      await db.EmailDelivery.update(row.id, { status: 'skipped', outcome: 'suppressed', skip_reason: 'duplicate' });
+      await retireDuplicateRow(db, row);
       row = owner;
       if (row.status !== 'pending' && row.status !== 'failed') return { claimed: false, reason: 'duplicate' };
     }
+  } else {
+    // Rows other than the elected owner are duplicates of this event.
+    for (const other of rows.filter((r: any) => r.id !== row.id)) await retireDuplicateRow(db, other);
   }
 
   const observedStatus = row.status;
@@ -595,6 +674,13 @@ export async function deliverTemplate(base44: any, spec: {
   if (!claim.claimed) return { status: 'skipped', reason: claim.reason };
   const row = claim.row;
 
+  // Ownership is confirmed immediately before dispatch. If another row for the
+  // same event could still send, nothing is sent here and the claim is released
+  // as retryable — it never becomes a second email.
+  if (!(await verifyEventOwnership(db, row))) {
+    await finishRetryable(db, row, 'ownership_unconfirmed', 'another delivery row for this event could still send');
+    return { status: 'failed', reason: 'ownership_unconfirmed' };
+  }
   if (!(await markDispatched(db, row))) return { status: 'skipped', reason: 'lost_claim' };
 
   let res;
@@ -721,6 +807,10 @@ export async function retryDelivery(base44: any, row: any) {
   if (claim.updated !== 1) return { status: 'skipped', reason: 'not_claimed' };
   const claimed = { ...row, status: 'processing', send_state: 'claimed', attempts: (row.attempts || 0) + 1 };
 
+  if (!(await verifyEventOwnership(db, claimed))) {
+    await finishRetryable(db, claimed, 'ownership_unconfirmed', 'another delivery row for this event could still send');
+    return { status: 'failed', reason: 'ownership_unconfirmed' };
+  }
   if (!(await markDispatched(db, claimed))) return { status: 'skipped', reason: 'lost_claim' };
 
   let res;

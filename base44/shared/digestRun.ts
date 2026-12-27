@@ -22,7 +22,11 @@ import { loadEmailRecipient, preferenceAllows, deliverTemplate, newToken } from 
 
 const MEMBER_PAGE = 50;
 const LISTING_PAGE = 200;
-const MAX_CANDIDATES = 5000;
+// The listing scan is a work budget per invocation, not a cap on the dataset:
+// when it is reached the scan stops, the cursor is saved and the run stays
+// resumable — a partial scan is never treated as the whole listing set.
+const LISTING_SCAN_MAX_PAGES = 60;
+const LISTING_SCAN_MAX_MS = 45000;
 // A request is cut at 5 minutes; stop well inside it and let the continuation
 // workflow resume from the checkpoint.
 const MAX_RUNTIME_MS = 180000;
@@ -130,28 +134,37 @@ async function loadDigestLedger(db) {
   return { seenKeys, lastSent };
 }
 
-// Every eligible listing in the window, read in pages instead of one capped query.
-async function loadCandidates(db, windowStart) {
-  const all = [];
-  let truncated = false;
-  await eachPage(
-    db,
-    'Item',
-    { status: 'active', created_date: { $gte: windowStart } },
-    '-created_date',
-    LISTING_PAGE,
-    async (rows) => {
-      for (const listing of rows) {
-        if (listing.is_hidden || !listing.offerer_id) continue;
-        if (all.length >= MAX_CANDIDATES) {
-          truncated = true;
-          return;
-        }
-        all.push(listing);
-      }
+// Every eligible listing in the window, read with Base44 cursor pagination until
+// the end of the dataset. `complete: false` means the invocation's scan budget
+// ran out: the caller must not process members, must not mark the run completed,
+// and must keep it resumable.
+async function loadCandidates(db, windowStart, opts: { onProgress?: Function } = {}) {
+  const started = Date.now();
+  const all: any[] = [];
+  let cursor: string | null = null;
+  let pages = 0;
+
+  for (;;) {
+    const page = await db.Item.filter(
+      { status: 'active', created_date: { $gte: windowStart } },
+      { sort: '-created_date', limit: LISTING_PAGE, ...(cursor ? { cursor } : {}) }
+    );
+    for (const listing of pageRows(page)) {
+      if (listing.is_hidden || !listing.offerer_id) continue;
+      all.push(listing);
     }
-  );
-  return { candidates: all, truncated };
+    pages += 1;
+    cursor = page?.next_cursor || null;
+    const done = !page?.has_more || !cursor;
+
+    if (opts.onProgress) {
+      await opts.onProgress({ cursor: done ? null : cursor, scanned: all.length, pages });
+    }
+    if (done) return { candidates: all, complete: true, pages, cursor: null };
+    if (pages >= LISTING_SCAN_MAX_PAGES || Date.now() - started > LISTING_SCAN_MAX_MS) {
+      return { candidates: all, complete: false, pages, cursor };
+    }
+  }
 }
 
 // A listing picked earlier in the run can be cancelled or hidden before this
@@ -180,6 +193,9 @@ async function claimRun(db, day, token) {
         day,
         status: 'running',
         cursor_skip: 0,
+        listing_cursor: null,
+        listing_scan_done: false,
+        listing_scanned: 0,
         batches: 0,
         processed: 0,
         sent: 0,
@@ -295,7 +311,7 @@ async function processMember(base44, db, member, context) {
 }
 
 // Read-only preview for an administrator: no ledger rows, no sends.
-async function preview(base44, db, candidates, truncated, day) {
+async function preview(base44, db, candidates, day) {
   const members = [];
   for (let skip = 0; members.length < PREVIEW_MEMBER_LIMIT; skip += MEMBER_PAGE) {
     const page = await db.User.filter({}, 'created_date', MEMBER_PAGE, skip);
@@ -346,7 +362,7 @@ async function preview(base44, db, candidates, truncated, day) {
     dry_run: true,
     members_considered: members.length,
     candidates: candidates.length,
-    candidates_truncated: truncated,
+    listing_scan_done: true,
     eligible,
     report: sample ? [sample] : [],
   };
@@ -361,8 +377,22 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
   const windowDays = Math.min(Math.max(Number(opts.windowDays) || CANDIDATE_WINDOW_DAYS, 1), 90);
   const windowStart = new Date(Date.now() - windowDays * 86400000).toISOString();
 
-  const { candidates, truncated } = await loadCandidates(db, windowStart);
-  if (opts.dryRun === true) return preview(base44, db, candidates, truncated, day);
+  if (opts.dryRun === true) {
+    const scan = await loadCandidates(db, windowStart);
+    if (!scan.complete) {
+      // A preview over a partial listing set would be misleading: report the
+      // incomplete scan instead of an eligibility number.
+      return {
+        success: true,
+        day,
+        dry_run: true,
+        stopped: 'listing_scan_incomplete',
+        candidates: scan.candidates.length,
+        has_more: true,
+      };
+    }
+    return preview(base44, db, scan.candidates, day);
+  }
 
   const token = newToken();
   const claim = await claimRun(db, day, token);
@@ -371,6 +401,11 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
   }
   if (claim.status === 'busy') {
     return { success: true, day, skipped: 'another_run_in_progress', has_more: false };
+  }
+  // The day's work budget is already spent: report it without paying for
+  // another listing scan, and leave the run resumable rather than completed.
+  if ((claim.run?.batches || 0) >= MAX_BATCHES_PER_DAY) {
+    return { success: true, day, stopped: 'batch_cap_reached', has_more: true };
   }
 
   // Read once per invocation instead of once per member: the app allows 140
@@ -396,6 +431,63 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
     };
   }
 
+  // The eligible listing set is read completely before any member is processed:
+  // a partial scan is never used as the dataset. When the scan budget runs out,
+  // the cursor is saved, nothing is sent, and the run stays resumable.
+  let scan;
+  try {
+    scan = await loadCandidates(db, windowStart, {
+      onProgress: async (progress) => {
+        await db.DigestRun.updateMany(
+          { day, status: 'running' },
+          {
+            $set: {
+              listing_cursor: progress.cursor || null,
+              listing_scanned: progress.scanned,
+              listing_scan_done: false,
+              updated_at: new Date().toISOString(),
+            },
+          }
+        );
+      },
+    });
+  } catch (e) {
+    return {
+      success: true,
+      day,
+      stopped: isRateLimit(e) ? 'listing_rate_limited' : 'listing_read_failed',
+      last_error: String(e?.message || e).slice(0, 200),
+      has_more: true,
+    };
+  }
+
+  if (!scan.complete) {
+    try {
+      await db.DigestRun.updateMany(
+        { day, status: 'running' },
+        {
+          $set: {
+            listing_cursor: scan.cursor || null,
+            listing_scanned: scan.candidates.length,
+            listing_scan_done: false,
+            last_error: 'listing_scan_incomplete',
+            updated_at: new Date().toISOString(),
+          },
+        }
+      );
+    } catch (e) {
+      // The saved cursor is a convenience; the run stays incomplete either way.
+    }
+    return {
+      success: true,
+      day,
+      stopped: 'listing_scan_incomplete',
+      listing_scanned: scan.candidates.length,
+      has_more: true,
+    };
+  }
+
+  const candidates = scan.candidates;
   const context = { candidates, day, blockedIndex, flagged, seenKeys, lastSent };
 
   const run = claim.run;
@@ -419,6 +511,9 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
         $set: {
           cursor_skip: skip,
           cursor: lastCursor,
+          listing_cursor: null,
+          listing_scan_done: true,
+          listing_scanned: candidates.length,
           batches,
           processed,
           sent,
@@ -439,8 +534,10 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
     const batchCap = batches >= MAX_BATCHES_PER_INVOCATION;
     const dayCap = batches >= MAX_BATCHES_PER_DAY;
     if (dayCap) {
+      // The daily work budget is spent while members remain, so the run must
+      // stay resumable and must never be recorded as completed.
       lastError = 'batch_cap_reached';
-      hasMore = false;
+      hasMore = true;
       break;
     }
     if (outOfTime || batchCap) {
@@ -525,7 +622,7 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
     batches,
     members_considered: processed,
     candidates: candidates.length,
-    candidates_truncated: truncated,
+    listing_scan_done: true,
     sent,
     skipped,
     failed,

@@ -13,7 +13,7 @@
         "completed"
       ],
       "default": "running",
-      "description": "A run is 'completed' only once every eligible member has been considered. An interrupted run stays 'running' so the next invocation resumes it."
+      "description": "A run is 'completed' only once the whole eligible listing set has been scanned and every eligible member has been considered. An interrupted run stays 'running' so the next invocation resumes it."
     },
     "cursor": {
       "type": "string",
@@ -23,6 +23,20 @@
       "type": "integer",
       "default": 0,
       "description": "How many members of the ordered member list are already finished (fallback resume position when the cursor member no longer exists)"
+    },
+    "listing_cursor": {
+      "type": "string",
+      "description": "Pagination cursor of the listing scan in progress. Written while the eligible listing set is read page by page, cleared once the scan reached its end."
+    },
+    "listing_scan_done": {
+      "type": "boolean",
+      "default": false,
+      "description": "True only once a complete scan of the eligible listing set finished in an invocation. The run is never marked completed before this is true."
+    },
+    "listing_scanned": {
+      "type": "integer",
+      "default": 0,
+      "description": "Eligible listings collected by the most recent listing scan"
     },
     "lease_owner": {
       "type": "string",
