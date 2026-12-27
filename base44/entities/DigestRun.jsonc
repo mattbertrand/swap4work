@@ -4,7 +4,7 @@
   "properties": {
     "day": {
       "type": "string",
-      "description": "Pacific calendar day this run belongs to (YYYY-MM-DD). One row per day is the run's lock and its checkpoint."
+      "description": "Pacific calendar day this run belongs to (YYYY-MM-DD). One row per day is the run's lock and its checkpoint. A run keeps this day even when it is resumed on a later calendar day."
     },
     "status": {
       "type": "string",
@@ -27,6 +27,10 @@
     "window_start": {
       "type": "string",
       "description": "Listing created_date lower bound this run scans from. Pinned on the first invocation so a resumed scan paginates exactly the query it started with."
+    },
+    "boundary_at": {
+      "type": "string",
+      "description": "Upper bound of the scan: listings created after this instant belong to a later run and are excluded. Pinned on the first invocation together with window_start, so a resumed scan reads the same range it started with."
     },
     "listing_cursor": {
       "type": "string",

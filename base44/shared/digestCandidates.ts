@@ -11,9 +11,16 @@
 // after an interruption matches the existing row and creates no duplicate.
 // Base44 has no unique constraint, so two writers racing on the same page could
 // still create the same key twice; collapseDuplicates() keeps the earliest row
-// and deletes the extras after every write.
+// and deletes the extras after every write, reading EVERY matching row (with
+// cursor pagination) rather than only the first page of them.
+//
+// Rows also carry the run id that staged them, so cleanup can be scoped to the
+// exact completed run instead of a whole calendar day. Reads stay scoped to the
+// day, so a run that takes over an interrupted scan still sees everything that
+// was staged for it.
 
 const KEY_CHUNK = 40;
+const READ_PAGE = 200;
 
 export function candidateKey(day: string, itemId: string) {
   return `${day}:${itemId}`;
@@ -38,8 +45,9 @@ function byCreated(a: any, b: any) {
 // The stored snapshot: everything matching needs, plus the card fields so the
 // staged set is self-describing. Nothing here is trusted for the email itself —
 // the listing is re-read from item_id immediately before it is included.
-export function candidateRow(day: string, listing: any) {
+export function candidateRow(runId: string, day: string, listing: any) {
   return {
+    run_id: runId,
     run_day: day,
     candidate_key: candidateKey(day, listing.id),
     item_id: listing.id,
@@ -75,30 +83,39 @@ export function listingFromCandidate(row: any) {
   };
 }
 
+// Every stored row for these keys, read to the end of the match set. A single
+// page would silently miss duplicates that overflow it, which is exactly the
+// case this has to clean up.
+async function rowsForKeys(db: any, keys: string[]) {
+  const rows: any[] = [];
+  let cursor: string | null = null;
+  for (;;) {
+    const page = await db.DigestCandidate.filter(
+      { candidate_key: { $in: keys } },
+      { sort: 'created_date', limit: READ_PAGE, ...(cursor ? { cursor } : {}) }
+    );
+    rows.push(...pageRows(page));
+    if (!page?.has_more || !page?.next_cursor) return rows;
+    cursor = page.next_cursor;
+  }
+}
+
 async function existingKeys(db: any, keys: string[]) {
   const found = new Set<string>();
   for (let i = 0; i < keys.length; i += KEY_CHUNK) {
     const chunk = keys.slice(i, i + KEY_CHUNK);
-    const page = await db.DigestCandidate.filter(
-      { candidate_key: { $in: chunk } },
-      { limit: chunk.length + 20 }
-    );
-    for (const row of pageRows(page)) found.add(row.candidate_key);
+    for (const row of await rowsForKeys(db, chunk)) found.add(row.candidate_key);
   }
   return found;
 }
 
 // A page written twice by overlapping invocations leaves two rows for one key.
-// The earliest row owns the candidate; the rest are removed.
+// The earliest row owns the candidate; every other row for that key is removed.
 async function collapseDuplicates(db: any, keys: string[]) {
   for (let i = 0; i < keys.length; i += KEY_CHUNK) {
     const chunk = keys.slice(i, i + KEY_CHUNK);
-    const page = await db.DigestCandidate.filter(
-      { candidate_key: { $in: chunk } },
-      { limit: 500 }
-    );
     const grouped = new Map<string, any[]>();
-    for (const row of pageRows(page)) {
+    for (const row of await rowsForKeys(db, chunk)) {
       const list = grouped.get(row.candidate_key) || [];
       list.push(row);
       grouped.set(row.candidate_key, list);
@@ -118,18 +135,18 @@ async function collapseDuplicates(db: any, keys: string[]) {
  * Throws when the write fails — the caller must then leave the checkpoint where
  * it was, so the page is scanned again instead of being lost.
  */
-export async function stageCandidatePage(db: any, day: string, listings: any[]) {
-  const rows = (listings || []).filter((l) => l && l.id).map((l) => candidateRow(day, l));
+export async function stageCandidatePage(db: any, runId: string, day: string, listings: any[]) {
+  const rows = (listings || []).filter((l) => l && l.id).map((l) => candidateRow(runId, day, l));
   if (!rows.length) return { staged: 0, existing: 0 };
 
   const keys = rows.map((r) => r.candidate_key);
   const already = await existingKeys(db, keys);
   const missing = rows.filter((r) => !already.has(r.candidate_key));
 
-  if (missing.length) {
-    await db.DigestCandidate.bulkCreate(missing);
-    await collapseDuplicates(db, missing.map((r) => r.candidate_key));
-  }
+  if (missing.length) await db.DigestCandidate.bulkCreate(missing);
+  // Runs over every key in this page, not only the ones just inserted, so a
+  // duplicate left behind by another writer is cleaned up by the next pass too.
+  await collapseDuplicates(db, keys);
   return { staged: missing.length, existing: rows.length - missing.length };
 }
 
@@ -146,7 +163,7 @@ export async function loadStagedCandidates(db: any, day: string) {
   for (;;) {
     const page = await db.DigestCandidate.filter(
       { run_day: day },
-      { sort: 'created_date', limit: 200, ...(cursor ? { cursor } : {}) }
+      { sort: 'created_date', limit: READ_PAGE, ...(cursor ? { cursor } : {}) }
     );
     for (const row of pageRows(page)) {
       if (!row.item_id || seen.has(row.candidate_key)) continue;
@@ -159,13 +176,15 @@ export async function loadStagedCandidates(db: any, day: string) {
   return rows;
 }
 
-// Removes the staged set for one day, once that run can never read it again.
-export async function deleteStagedCandidates(db: any, day: string) {
-  return db.DigestCandidate.deleteMany({ run_day: day });
+// Removes the staged set for one run, once that run can never read it again.
+// Scoped to the run id, so a different run for the same day is never touched.
+export async function deleteStagedCandidates(db: any, runId: string) {
+  if (!runId) return null;
+  return db.DigestCandidate.deleteMany({ run_id: runId });
 }
 
-// Staged rows for earlier days belong to runs that can no longer be resumed, so
-// they are dropped instead of accumulating.
-export async function purgeStagedCandidates(db: any, day: string) {
-  return db.DigestCandidate.deleteMany({ run_day: { $lt: day } });
+// Staged rows for days older than every unfinished run belong to runs that can
+// no longer be resumed, so they are dropped instead of accumulating.
+export async function purgeStagedCandidates(db: any, beforeDay: string) {
+  return db.DigestCandidate.deleteMany({ run_day: { $lt: beforeDay } });
 }

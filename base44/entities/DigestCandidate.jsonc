@@ -2,6 +2,10 @@
   "name": "DigestCandidate",
   "type": "object",
   "properties": {
+    "run_id": {
+      "type": "string",
+      "description": "DigestRun that staged this row. Cleanup is scoped to this id, so completing one run can never delete another run's candidates."
+    },
     "run_day": {
       "type": "string",
       "description": "Pacific calendar day (YYYY-MM-DD) of the DigestRun this candidate was staged for. Candidates are only ever read back for their own day."

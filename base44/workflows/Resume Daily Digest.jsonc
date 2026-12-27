@@ -16,7 +16,7 @@
       "ends_after_count": null
     }
   },
-  "description": "Every 15 minutes, finishes a daily digest run that stopped partway through. It only resumes today's run while its lease has lapsed and only during the Pacific morning window, so members past an interrupted batch still get their digest and nobody gets it twice.",
+  "description": "Every 15 minutes, finishes the newest daily digest run that stopped partway through, on whatever Pacific day it belongs to. It only resumes a run whose lease has lapsed and it never starts a run, so a late or next-day resume cannot begin a second daily digest and nobody gets the digest twice.",
   "name": "Resume Daily Digest",
   "definition": {
     "document": {
