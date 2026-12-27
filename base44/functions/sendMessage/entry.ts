@@ -2,6 +2,7 @@ import { createClientFromRequest } from 'npm:@base44/sdk@0.8.52';
 import { getActiveUser } from '../../shared/moderation.ts';
 import { prepareNotification } from '../../shared/notificationLocalization.ts';
 import { sendEventEmail } from '../../shared/email.ts';
+import { resolveMessageRecipient } from '../../shared/messageRecipients.ts';
 
 const MESSAGE_TYPES = ['text', 'proposal', 'inspection_request', 'system', 'offer'];
 
@@ -16,16 +17,12 @@ export default async function(req) {
     if (!user) return Response.json({ error }, { status });
 
     const body = await req.json();
-    const toUserId = String(body.to_user_id || '');
+    // The recipient is derived from the stored thread below; this value is only
+    // an assertion the caller makes about it.
+    const assertedRecipientId = body.to_user_id ? String(body.to_user_id) : '';
     const text = String(body.text || '').slice(0, 2000).trim();
-    if (!toUserId) {
-      return Response.json({ error: 'to_user_id is required' }, { status: 400 });
-    }
     if (!text) {
       return Response.json({ error: 'Message text is required' }, { status: 400 });
-    }
-    if (toUserId === user.id) {
-      return Response.json({ error: 'Forbidden' }, { status: 403 });
     }
     const messageType = MESSAGE_TYPES.includes(body.message_type) ? body.message_type : 'text';
     let proposalHours = null;
@@ -36,6 +33,38 @@ export default async function(req) {
 
     const db = base44.asServiceRole.entities;
 
+    // The stored negotiation/agreement is the only authority for the recipient.
+    // Everything below — message, notification, email and its dedupe key — uses
+    // the single recipient derived here, and a caller-supplied recipient that
+    // disagrees is rejected before anything is written.
+    const negotiationId = body.negotiation_id ? String(body.negotiation_id) : '';
+    const agreementId = body.agreement_id ? String(body.agreement_id) : '';
+    if (!negotiationId && !agreementId) {
+      return Response.json({ error: 'A message must belong to a negotiation or an agreement.' }, { status: 400 });
+    }
+    if (negotiationId && agreementId) {
+      return Response.json({ error: 'A message cannot belong to both a negotiation and an agreement.' }, { status: 400 });
+    }
+
+    const threadRows = negotiationId
+      ? await db.Negotiation.filter({ id: negotiationId })
+      : await db.Agreement.filter({ id: agreementId });
+    const thread = threadRows[0];
+    if (!thread) {
+      return Response.json({ error: 'Conversation not found' }, { status: 404 });
+    }
+
+    const resolution = resolveMessageRecipient({
+      kind: negotiationId ? 'negotiation' : 'agreement',
+      record: thread,
+      senderId: user.id,
+      assertedRecipientId
+    });
+    if (!resolution.ok) {
+      return Response.json({ error: resolution.error }, { status: resolution.status });
+    }
+    const recipientId = resolution.recipientId;
+
     // Messages are user-facing: store the name shortened (first name + last initial)
     const nameParts = String(user.full_name || '').trim().split(/\s+/);
     const shortName = nameParts.length > 1
@@ -43,39 +72,22 @@ export default async function(req) {
       : (nameParts[0] || '');
 
     // Enforce blocks in either direction
-    const blocksA = await db.BlockedUser.filter({ blocker_id: user.id, blocked_id: toUserId });
-    const blocksB = await db.BlockedUser.filter({ blocker_id: toUserId, blocked_id: user.id });
+    const blocksA = await db.BlockedUser.filter({ blocker_id: user.id, blocked_id: recipientId });
+    const blocksB = await db.BlockedUser.filter({ blocker_id: recipientId, blocked_id: user.id });
     if (blocksA[0] || blocksB[0]) {
       return Response.json({ error: "You can't exchange messages with this person." }, { status: 403 });
     }
 
-    // When tied to a thread, the sender must be a participant of it
     const payload = {
       from_user_id: user.id,
       from_user_name: shortName,
-      to_user_id: toUserId,
+      to_user_id: recipientId,
       text,
       message_type: messageType
     };
     if (proposalHours !== null) payload.proposal_hours = proposalHours;
-    if (body.negotiation_id) {
-      const negotiationId = String(body.negotiation_id);
-      const negotiations = await db.Negotiation.filter({ id: negotiationId });
-      const negotiation = negotiations[0];
-      if (!negotiation || (user.id !== negotiation.offerer_id && user.id !== negotiation.bidder_id)) {
-        return Response.json({ error: 'Forbidden' }, { status: 403 });
-      }
-      payload.negotiation_id = negotiationId;
-    }
-    if (body.agreement_id) {
-      const agreementId = String(body.agreement_id);
-      const agreements = await db.Agreement.filter({ id: agreementId });
-      const agreement = agreements[0];
-      if (!agreement || (user.id !== agreement.offerer_id && user.id !== agreement.worker_id)) {
-        return Response.json({ error: 'Forbidden' }, { status: 403 });
-      }
-      payload.agreement_id = agreementId;
-    }
+    if (negotiationId) payload.negotiation_id = negotiationId;
+    if (agreementId) payload.agreement_id = agreementId;
     if (body.item_id) payload.item_id = String(body.item_id);
 
     const message = await db.Message.create(payload);
@@ -102,7 +114,7 @@ export default async function(req) {
 
     try {
       await db.Notification.create(await prepareNotification(db, {
-        user_id: toUserId,
+        user_id: recipientId,
         type: 'new_message',
         title: 'New message',
         message: `${user.full_name} sent you a message about ${threadTitle}`,
@@ -124,8 +136,8 @@ export default async function(req) {
       const bucket = Math.floor(Date.now() / (30 * 60 * 1000));
       await sendEventEmail(base44, {
         eventType: 'message_new',
-        userId: toUserId,
-        dedupeKey: `message_new:${threadId}:${toUserId}:${bucket}`,
+        userId: recipientId,
+        dedupeKey: `message_new:${threadId}:${recipientId}:${bucket}`,
         linkPath,
         relatedId: threadId,
         relatedType: payload.negotiation_id ? 'negotiation' : 'agreement',
