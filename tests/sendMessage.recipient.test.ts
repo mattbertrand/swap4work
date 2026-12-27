@@ -144,7 +144,7 @@ test('handler authorizes before any message, notification or email write', () =>
   const authorize = src.indexOf('resolveMessageRecipient({');
   assert.ok(authorize > 0, 'handler must call the resolver');
 
-  for (const write of ['db.Message.create(', 'db.Notification.create(', 'sendEventEmail(']) {
+  for (const write of ['db.Message.create(', 'db.Notification.create(', 'sendMessageEmail(']) {
     const at = src.indexOf(write);
     assert.ok(at > authorize, `${write} must come after authorization`);
   }

@@ -42,6 +42,12 @@ export const MAX_ATTEMPTS = 3;
 // recover the row — but only decides retry-vs-hold from the send_state marker.
 export const CLAIM_LEASE_MS = 5 * 60 * 1000;
 
+// Rolling cooldown between two new-message emails for the same conversation and
+// recipient. It is measured from the moment the provider accepted the previous
+// email (the row's sent_at), not from a clock bucket, so two messages either
+// side of a half-hour boundary are still 30 minutes apart.
+export const MESSAGE_COOLDOWN_MS = 30 * 60 * 1000;
+
 // How long the pre-dispatch ownership check waits for a duplicate row of the
 // same event to become visible and be retired before it gives up and sends
 // nothing. Two re-checks keep the added latency off the happy path.
@@ -719,6 +725,9 @@ export async function deliverTemplate(base44: any, spec: {
   relatedType?: string | null;
   payload?: Record<string, any>;
   recipient?: any;
+  // Optional gate run after the claim and immediately before the dispatch
+  // marker. Returning false releases the claim without sending.
+  beforeDispatch?: (row: any) => Promise<boolean>;
 }) {
   // Email is best-effort: a delivery problem must never break the member's
   // action, so every failure here is returned, never thrown.
@@ -748,6 +757,14 @@ export async function deliverTemplate(base44: any, spec: {
   });
   if (!claim.claimed) return { status: 'skipped', reason: claim.reason };
   const row = claim.row;
+
+  // The caller's own gate (used by the message cooldown). It runs after the
+  // claim and before the dispatch marker, so a second worker that also claimed
+  // the same event releases its claim instead of sending a second email.
+  if (spec.beforeDispatch && !(await spec.beforeDispatch(row))) {
+    await finishSkipped(db, row, 'cooldown', 'suppressed');
+    return { status: 'skipped', reason: 'cooldown' };
+  }
 
   // Ownership is confirmed immediately before dispatch. If another row for the
   // same event could still send, nothing is sent here and the claim is released
@@ -808,6 +825,7 @@ export async function sendEventEmail(base44: any, opts: {
   relatedId?: string | null;
   relatedType?: string | null;
   vars?: Vars;
+  beforeDispatch?: (row: any) => Promise<boolean>;
 }) {
   const { eventType, userId, dedupeKey, linkPath, relatedId = null, relatedType = null, vars = {} } = opts;
   if (!eventType || !userId || !dedupeKey) return { status: 'skipped', reason: 'invalid_event' };
@@ -833,9 +851,128 @@ export async function sendEventEmail(base44: any, opts: {
     relatedId,
     relatedType,
     recipient: user,
+    beforeDispatch: opts.beforeDispatch,
     // Stored so a retry can resend the same words without re-reading the event.
     payload: { copy, linkPath },
   });
+  } catch (err) {
+    return { status: 'failed', reason: 'exception' };
+  }
+}
+
+function earlierRow(a: any, b: any) {
+  return byCreated(a, b) < 0;
+}
+
+/**
+ * Rolling cooldown for new-message emails, scoped to one conversation AND one
+ * recipient. Returns true when a message email must not be dispatched now.
+ *
+ * Only evidence that a message email really went out — or may have gone out —
+ * blocks a new one:
+ *   - sent within the last MESSAGE_COOLDOWN_MS (measured from the provider's
+ *     acceptance, sent_at), so a message on either side of a half-hour boundary
+ *     is still 30 minutes apart;
+ *   - held (the provider may have accepted it but the result is unknown): never
+ *     duplicated inside the same window, and never treated as a success;
+ *   - a live claim by another worker (in flight right now).
+ * A definite failure (failed / skipped rows) never blocks, so a legitimate retry
+ * or a later message can still be delivered.
+ *
+ * When `mine` is the row this worker just claimed, another in-flight or pending
+ * row only blocks if it is earlier in the deterministic order, so of two workers
+ * racing on the same event exactly one proceeds.
+ */
+export async function messageCooldownActive(db: any, opts: {
+  threadId: string;
+  recipientId: string;
+  mine?: any;
+}) {
+  const { threadId, recipientId, mine = null } = opts;
+  // No conversation or no recipient means no message email at all.
+  if (!threadId || !recipientId) return true;
+
+  const nowIso = new Date().toISOString();
+  const since = new Date(Date.now() - MESSAGE_COOLDOWN_MS).toISOString();
+  const pendingSince = new Date(Date.now() - CLAIM_LEASE_MS).toISOString();
+
+  const page = await db.EmailDelivery.filter(
+    {
+      related_id: threadId,
+      user_id: recipientId,
+      event_type: 'message_new',
+      status: { $in: ['sent', 'held', 'processing', 'pending'] },
+    },
+    { sort: '-created_date', limit: 20 }
+  );
+
+  for (const row of pageRows(page)) {
+    if (mine && row.id === mine.id) continue;
+
+    if (row.status === 'sent') {
+      if (row.sent_at && row.sent_at > since) return true;
+      continue;
+    }
+    if (row.status === 'held') {
+      const at = row.send_started_at || row.last_attempt_at || row.claimed_at || row.created_date;
+      if (!at || at > since) return true;
+      continue;
+    }
+    if (row.status === 'processing') {
+      const live = row.claim_expires_at && row.claim_expires_at > nowIso;
+      if (live && (!mine || earlierRow(row, mine))) return true;
+      continue;
+    }
+    if (row.status === 'pending') {
+      if (row.created_date > pendingSince && (!mine || earlierRow(row, mine))) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Sends the new-message email for one conversation and recipient under the
+ * rolling cooldown. Message text is never included — the copy only names the
+ * sender and the listing.
+ *
+ * The ledger's dedupe key keeps the half-hour bucket purely as an identity for
+ * the atomic claim, so two messages racing inside the same window still collapse
+ * into one row. Eligibility is decided by the rolling cooldown, not by the
+ * bucket, so a legitimate send is never suppressed by a bucket an earlier email
+ * already used.
+ */
+export async function sendMessageEmail(base44: any, opts: {
+  threadId: string | null;
+  recipientId: string;
+  linkPath: string;
+  relatedType: string;
+  vars: Vars;
+}) {
+  const { threadId, recipientId, linkPath, relatedType, vars } = opts;
+  if (!threadId || !recipientId) return { status: 'skipped', reason: 'no_thread' };
+
+  try {
+    const db = base44.asServiceRole.entities;
+    if (await messageCooldownActive(db, { threadId, recipientId })) {
+      return { status: 'skipped', reason: 'cooldown' };
+    }
+
+    const bucket = Math.floor(Date.now() / MESSAGE_COOLDOWN_MS);
+    return await sendEventEmail(base44, {
+      eventType: 'message_new',
+      userId: recipientId,
+      dedupeKey: `message_new:${threadId}:${recipientId}:${bucket}`,
+      linkPath,
+      relatedId: threadId,
+      relatedType,
+      vars,
+      // Re-checked after the claim and immediately before the dispatch marker:
+      // a second worker that claimed its own row in the same instant sees the
+      // earlier row here and releases its claim instead of sending. The gate
+      // answers "may we dispatch?", so the cooldown's "blocked" answer inverts.
+      beforeDispatch: async (row) =>
+        !(await messageCooldownActive(db, { threadId, recipientId, mine: row })),
+    });
   } catch (err) {
     return { status: 'failed', reason: 'exception' };
   }

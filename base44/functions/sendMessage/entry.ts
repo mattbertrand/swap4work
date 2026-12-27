@@ -1,7 +1,7 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.52';
 import { getActiveUser } from '../../shared/moderation.ts';
 import { prepareNotification } from '../../shared/notificationLocalization.ts';
-import { sendEventEmail } from '../../shared/email.ts';
+import { sendMessageEmail } from '../../shared/email.ts';
 import { resolveMessageRecipient } from '../../shared/messageRecipients.ts';
 
 const MESSAGE_TYPES = ['text', 'proposal', 'inspection_request', 'system', 'offer'];
@@ -128,22 +128,17 @@ export default async function(req) {
         : { key: 'new_message', vars: { name: shortName, text: '…' } }));
     } catch (e) { /* in-app notification is best-effort */ }
 
-    // Aggregation: at most one message email per thread per 30 minutes. The
-    // dedupe key carries the time bucket, so rapid replies add nothing, while a
-    // new conversation after the window sends again. The email never contains
-    // the message text.
-    if (threadId) {
-      const bucket = Math.floor(Date.now() / (30 * 60 * 1000));
-      await sendEventEmail(base44, {
-        eventType: 'message_new',
-        userId: recipientId,
-        dedupeKey: `message_new:${threadId}:${recipientId}:${bucket}`,
-        linkPath,
-        relatedId: threadId,
-        relatedType: payload.negotiation_id ? 'negotiation' : 'agreement',
-        vars: { name: shortName, title: threadTitle }
-      });
-    }
+    // Aggregation: a rolling 30-minute cooldown per conversation and recipient,
+    // measured from the moment the provider accepted the previous email — not
+    // from a clock bucket, so two messages either side of a half-hour boundary
+    // are still 30 minutes apart. The email never contains the message text.
+    await sendMessageEmail(base44, {
+      threadId,
+      recipientId,
+      linkPath,
+      relatedType: payload.negotiation_id ? 'negotiation' : 'agreement',
+      vars: { name: shortName, title: threadTitle }
+    });
 
     return Response.json({ success: true, message });
   } catch (err) {
