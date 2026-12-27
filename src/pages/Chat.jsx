@@ -27,6 +27,7 @@ export default function Chat() {
   const [proposedHours, setProposedHours] = useState("");
   const [showProposal, setShowProposal] = useState(false);
   const [showCancellationModal, setShowCancellationModal] = useState(false);
+  const [isOpeningDispute, setIsOpeningDispute] = useState(false);
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [blockDialogOpen, setBlockDialogOpen] = useState(false);
 
@@ -64,22 +65,6 @@ export default function Chat() {
     }
   });
 
-  const updateAgreementMutation = useMutation({
-    mutationFn: ({ id, data }) => base44.entities.Agreement.update(id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries(['agreement', agreementId]);
-    }
-  });
-
-
-
-  const createDisputeMutation = useMutation({
-    mutationFn: (data) => base44.entities.Dispute.create(data),
-    onSuccess: () => {
-      queryClient.invalidateQueries(['agreement', agreementId]);
-    }
-  });
-
   const { hasRelationship } = useBlockedUsers(user?.id);
 
   const messagesContainerRef = useRef(null);
@@ -93,17 +78,6 @@ export default function Chat() {
       messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
   }, [messages]);
-
-  const addToHistory = (action, message) => {
-    const historyEntry = {
-      timestamp: new Date().toISOString(),
-      actor_id: user.id,
-      actor_name: displayName(user.full_name),
-      action,
-      message
-    };
-    return [...(agreement.history || []), historyEntry];
-  };
 
   const handleSendMessage = () => {
     if (!message.trim() || !user || !agreement) return;
@@ -173,24 +147,36 @@ export default function Chat() {
   };
 
   const handleOpenDispute = async (disputeData) => {
-    if (!user || !agreement) return;
+    if (!user || !agreement || isOpeningDispute) return;
 
-    await createDisputeMutation.mutateAsync({
-      agreement_id: agreementId,
-      opened_by: user.id,
-      opened_by_name: user.full_name,
-      reason: disputeData.reason,
-      description: disputeData.description,
-      status: "open"
-    });
+    // The dispute record and the agreement's disputed state are written by the
+    // backend from the stored agreement: the browser only names the agreement
+    // and supplies the reason and description.
+    setIsOpeningDispute(true);
+    try {
+      const res = await base44.functions.invoke('openDispute', {
+        agreement_id: agreementId,
+        reason: disputeData.reason,
+        description: disputeData.description
+      });
 
-    await updateAgreementMutation.mutateAsync({
-      id: agreementId,
-      data: {
-        status: 'disputed',
-        history: addToHistory('dispute_opened', `Dispute opened: ${disputeData.reason}`)
+      if (res.data?.error) {
+        toast.error(res.data.error);
+        return;
       }
-    });
+
+      queryClient.invalidateQueries(['agreement', agreementId]);
+      queryClient.invalidateQueries(['disputes']);
+      toast.success(
+        res.data?.already_open
+          ? 'This agreement is already under dispute.'
+          : 'Dispute opened. Our team will review it.'
+      );
+    } catch (error) {
+      toast.error(error.response?.data?.error || 'The dispute could not be opened. Please try again.');
+    } finally {
+      setIsOpeningDispute(false);
+    }
   };
 
   const handleRespondToCancellation = async (approved) => {

@@ -8,11 +8,11 @@
     },
     "opened_by": {
       "type": "string",
-      "description": "User ID who opened dispute"
+      "description": "User ID who opened dispute (derived server-side from the session by the openDispute function)"
     },
     "opened_by_name": {
       "type": "string",
-      "description": "Name of user who opened dispute"
+      "description": "Name of user who opened dispute (denormalized from the stored user record)"
     },
     "reason": {
       "type": "string",
@@ -61,7 +61,7 @@
     },
     "resolved_by_name": {
       "type": "string",
-      "description": "Admin name who resolved"
+      "description": "Admin name"
     },
     "resolved_date": {
       "type": "string",
@@ -99,19 +99,9 @@
   ],
   "rls": {
     "create": {
-      "$or": [
-        {
-          "data.opened_by": "{{user.id}}"
-        },
-        {
-          "created_by_id": "{{user.id}}"
-        },
-        {
-          "user_condition": {
-            "role": "admin"
-          }
-        }
-      ]
+      "user_condition": {
+        "role": "admin"
+      }
     },
     "read": {
       "$or": [
