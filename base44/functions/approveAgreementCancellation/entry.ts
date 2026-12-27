@@ -3,6 +3,7 @@ import { getActiveUser, loadVerifiedAgreement, applyModerationFlags } from '../.
 import { prepareNotification } from '../../shared/notificationLocalization.ts';
 import { legacyPublicName } from '../../shared/displayName.ts';
 import { sendEventEmail } from '../../shared/email.ts';
+import { inspectItemReservation, releaseItemReservation } from '../../shared/agreementLifecycle.ts';
 
 // Approves the OTHER party's pending cancellation request for an agreement.
 // All karma, cancellation-count and auto-suspension bookkeeping happens here,
@@ -43,6 +44,16 @@ export default async function(req) {
     }
     if (agreement.status !== 'locked' && agreement.status !== 'in_progress') {
       return Response.json({ error: 'This agreement cannot be cancelled right now' }, { status: 400 });
+    }
+
+    // The listing may only be released when its reservation still belongs to
+    // this agreement. Checked before anything is written, so a listing held by
+    // another agreement leaves the agreement untouched instead of half-cancelled.
+    const reservation = await inspectItemReservation(db, agreement);
+    if (reservation.conflict) {
+      return Response.json({
+        error: 'This listing is reserved for a different agreement. Please contact support so it can be reviewed.'
+      }, { status: 409 });
     }
 
     // Partial karma credit for work actually logged (server-side figures only)
@@ -114,11 +125,9 @@ export default async function(req) {
       }]
     });
 
-    await db.Item.update(agreement.item_id, {
-      is_reserved: false,
-      reserved_for_agreement_id: null,
-      status: 'active'
-    });
+    // Releases only the reservation this agreement still holds (checked above).
+    // An already released listing is a no-op, so a retry is harmless.
+    await releaseItemReservation(db, agreement);
 
     // Tell the member who asked: their request was approved.
     const senderName = legacyPublicName(user.display_name || user.full_name) || 'A member';
