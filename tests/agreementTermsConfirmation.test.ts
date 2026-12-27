@@ -444,11 +444,14 @@ test('Q: the confirmation ledger is server-only', () => {
 // R. Existing legitimate agreement editing still works
 test('R: participants can still edit their own agreement records', () => {
   const agreement = JSON.parse(source('../base44/entities/Agreement.jsonc'));
-  for (const op of ['create', 'update', 'delete']) {
+  for (const op of ['create', 'update']) {
     const rule = JSON.stringify(agreement.rls[op]);
     assert.ok(rule.includes('data.offerer_id'), `${op} must still allow the offerer`);
     assert.ok(rule.includes('data.worker_id'), `${op} must still allow the worker`);
   }
+  // Deleting the shared record would erase the other participant's history, so
+  // removal is per member (hidden_for) and deletion stays with an admin.
+  assert.deepEqual(agreement.rls.delete, { user_condition: { role: 'admin' } });
 
   // The client-side confirmation writes are gone from both entry points.
   const negotiation = source('../src/pages/Negotiation.jsx');

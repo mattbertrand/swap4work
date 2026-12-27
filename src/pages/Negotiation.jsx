@@ -37,6 +37,7 @@ export default function Negotiation() {
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [reportTarget, setReportTarget] = useState("user");
   const [blockDialogOpen, setBlockDialogOpen] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
 
   const urlParams = new URLSearchParams(window.location.search);
   const negotiationId = urlParams.get('id');
@@ -312,53 +313,47 @@ export default function Negotiation() {
   };
 
   const handleCancelAgreement = async () => {
-    if (!user || !negotiation) return;
+    if (!user || !negotiation || isCancelling) return;
 
-    // Find the existing agreement
+    // The agreement shown for this negotiation, looked up by the same two
+    // people the negotiation names, so a stale listing match can never select
+    // somebody else's agreement.
     const existingAgreements = await base44.entities.Agreement.filter({
       item_id: negotiation.item_id,
+      offerer_id: negotiation.offerer_id,
+      worker_id: negotiation.bidder_id,
       status: { $in: ['proposed', 'locked', 'in_progress'] }
     });
 
     const agreement = existingAgreements[0];
-    if (agreement) {
-      await base44.entities.Agreement.update(agreement.id, {
-        status: 'cancelled'
-      });
+    if (!agreement) {
+      toast.error('We could not find the agreement for this exchange. Reload the page and try again.');
+      queryClient.invalidateQueries(['negotiation', negotiationId]);
+      return;
     }
 
-    // Also cancel the negotiation
-    await updateNegotiationMutation.mutateAsync({
-      id: negotiationId,
-      data: { status: 'declined' }
-    });
+    // Withdrawing is one server-authorized transition: the participant, the
+    // agreement state, the negotiation and the other member's notification are
+    // all checked and produced from stored records. The browser only names the
+    // two records it is looking at.
+    setIsCancelling(true);
+    try {
+      const res = await base44.functions.invoke('withdrawAgreementProposal', {
+        negotiation_id: negotiationId,
+        agreement_id: agreement.id
+      });
+      if (res.data?.error) {
+        toast.error(res.data.error);
+        queryClient.invalidateQueries(['negotiation', negotiationId]);
+        return;
+      }
 
-    // Notify the other party
-    const otherUserId = user.id === negotiation.bidder_id ? negotiation.offerer_id : negotiation.bidder_id;
-    await createNotificationMutation.mutateAsync({
-      user_id: otherUserId,
-      type: 'offer_declined',
-      title: 'Agreement cancelled',
-      message: `${displayName(user.full_name)} cancelled the agreement for ${negotiation.item_title}`,
-      related_id: negotiationId,
-      related_type: 'negotiation',
-      link_url: createPageUrl('Browse'),
-      from_user_id: user.id,
-      from_user_name: user.full_name
-    });
-
-    // Send system message
-    await sendMessageMutation.mutateAsync({
-      negotiation_id: negotiationId,
-      from_user_id: user.id,
-      from_user_name: displayName(user.full_name),
-      to_user_id: otherUserId,
-      text: `❌ ${displayName(user.full_name)} cancelled the agreement.`,
-      message_type: "system"
-    });
-
-    toast.info('Agreement cancelled');
-    navigate(createPageUrl("Browse"));
+      toast.info('Agreement cancelled');
+      queryClient.invalidateQueries(['negotiation', negotiationId]);
+      navigate(createPageUrl("Browse"));
+    } finally {
+      setIsCancelling(false);
+    }
   };
 
   const handleEditAgreementTerms = async (editData) => {
@@ -670,6 +665,7 @@ export default function Negotiation() {
                   isOfferer={isOfferer}
                   hasConfirmed={hasConfirmed}
                   otherPartyConfirmed={otherConfirmed}
+                  busy={isCancelling}
                   onConfirm={handleConfirmAgreement}
                   onEdit={handleEditAgreementTerms}
                   onCancel={handleCancelAgreement}

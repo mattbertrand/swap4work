@@ -16,6 +16,7 @@ export default function AgreementDraft({
   isOfferer, 
   hasConfirmed, 
   otherPartyConfirmed,
+  busy = false,
   onConfirm,
   onEdit,
   onCancel 
@@ -213,6 +214,7 @@ export default function AgreementDraft({
               <div className="flex gap-3">
                 <Button
                   onClick={onConfirm}
+                  disabled={busy}
                   className="flex-1 bg-green-600 hover:bg-green-700 h-12"
                 >
                   <CheckCircle2 className="w-5 h-5 mr-2" />
@@ -221,6 +223,7 @@ export default function AgreementDraft({
                 {!isEditing && (
                   <Button
                     onClick={() => setIsEditing(true)}
+                    disabled={busy}
                     variant="outline"
                     className="h-12"
                   >
@@ -232,10 +235,11 @@ export default function AgreementDraft({
             )}
             <Button
               onClick={onCancel}
+              disabled={busy}
               variant="outline"
               className="w-full h-10 text-red-600 border-red-200 hover:bg-red-50 hover:border-red-300"
             >
-              Cancel Agreement
+              {busy ? "Cancelling..." : "Cancel Agreement"}
             </Button>
           </div>
         )}

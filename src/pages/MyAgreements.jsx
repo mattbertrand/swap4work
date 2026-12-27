@@ -5,7 +5,8 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { formatDuration } from "@/lib/duration";
 import { createPageUrl } from "@/utils";
-import { Clock, CheckCircle2, AlertCircle, MessageSquare, TrendingUp, Trash2 } from "lucide-react";
+import { Clock, CheckCircle2, AlertCircle, MessageSquare, TrendingUp, EyeOff, XCircle } from "lucide-react";
+import { toast } from "sonner";
 import AuthModal from "@/components/auth/AuthModal";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -81,71 +82,65 @@ export default function MyAgreements() {
     refetchInterval: 5000
   });
 
-  const deleteNegotiationMutation = useMutation({
+  // Cancelling a negotiation ends it on the server: the record, its history and
+  // the other member's notification are kept. Nothing is deleted.
+  const declineNegotiationMutation = useMutation({
     mutationFn: async (negotiationId) => {
-      const negotiation = negotiations.find(n => n.id === negotiationId);
-      if (!negotiation) return;
-
-      await base44.entities.Negotiation.delete(negotiationId);
-
-      const otherUserId = user.id === negotiation.bidder_id ? negotiation.offerer_id : negotiation.bidder_id;
-      
-      await base44.functions.invoke('sendNotification', {
-        user_id: otherUserId,
-        type: 'agreement_created',
-        title: 'Negotiation cancelled',
-        message: `${displayName(user.full_name)} cancelled the negotiation for ${negotiation.item_title}`,
-        related_id: negotiation.item_id,
-        related_type: 'item',
-        link_url: createPageUrl(`Browse`)
+      const res = await base44.functions.invoke('respondToNegotiation', {
+        negotiation_id: negotiationId,
+        action: 'decline'
       });
+      if (res.data?.error) throw new Error(res.data.error);
+      return res.data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries(['myNegotiations']);
       setDeleteItemId(null);
       setDeleteType(null);
+      toast.info(t("agree.declined_toast"));
+    },
+    onError: (error) => {
+      toast.error(error.message || t("agree.action_failed"));
     }
   });
 
-  const deleteAgreementMutation = useMutation({
+  // A finished agreement is only hidden from this member's own list. The record
+  // stays for the other participant, so no history is lost.
+  const hideAgreementMutation = useMutation({
     mutationFn: async (agreementId) => {
-      const agreement = agreements.find(a => a.id === agreementId);
-      if (!agreement) return;
-
-      await base44.entities.Agreement.delete(agreementId);
-
-      const otherUserId = user.id === agreement.worker_id ? agreement.offerer_id : agreement.worker_id;
-      
-      await base44.functions.invoke('sendNotification', {
-        user_id: otherUserId,
-        type: 'agreement_created',
-        title: 'Agreement cancelled',
-        message: `${displayName(user.full_name)} cancelled the agreement for ${agreement.item_title}`,
-        related_id: agreement.item_id,
-        related_type: 'item',
-        link_url: createPageUrl(`Browse`)
-      });
+      const res = await base44.functions.invoke('hideFromMyAgreements', { agreement_id: agreementId });
+      if (res.data?.error) throw new Error(res.data.error);
+      return res.data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries(['myAgreements']);
       setDeleteItemId(null);
       setDeleteType(null);
+      toast.success(t("agree.removed_toast"));
+    },
+    onError: (error) => {
+      toast.error(error.message || t("agree.action_failed"));
     }
   });
 
-  const handleDelete = () => {
+  const handleConfirm = () => {
     if (deleteType === 'negotiation') {
-      deleteNegotiationMutation.mutate(deleteItemId);
+      declineNegotiationMutation.mutate(deleteItemId);
     } else {
-      deleteAgreementMutation.mutate(deleteItemId);
+      hideAgreementMutation.mutate(deleteItemId);
     }
   };
 
+  const isConfirming = declineNegotiationMutation.isPending || hideAgreementMutation.isPending;
+
+  // Agreements this member removed from their own list stay stored, so they are
+  // filtered out here instead of being deleted.
+  const visibleAgreements = agreements.filter(a => !(a.hidden_for || []).includes(user?.id));
   const activeNegotiations = negotiations.filter(n => n.status === 'active');
   const acceptedNegotiations = negotiations.filter(n => n.status === 'accepted');
-  const activeAgreements = agreements.filter(a => ['locked', 'in_progress'].includes(a.status));
-  const completedAgreements = agreements.filter(a => ['completed', 'ready_for_handover'].includes(a.status));
-  const proposedAgreements = agreements.filter(a => a.status === 'proposed');
+  const activeAgreements = visibleAgreements.filter(a => ['locked', 'in_progress'].includes(a.status));
+  const completedAgreements = visibleAgreements.filter(a => ['completed', 'ready_for_handover'].includes(a.status));
+  const proposedAgreements = visibleAgreements.filter(a => a.status === 'proposed');
 
   const isLoading = negsLoading || agreementsLoading;
 
@@ -221,16 +216,19 @@ export default function MyAgreements() {
                 {t("agree.view_negotiation")}
               </Button>
             </Link>
-            <Button
-              onClick={() => {
-                setDeleteItemId(negotiation.id);
-                setDeleteType('negotiation');
-              }}
-              variant="outline"
-              className="text-red-600 hover:text-red-700 hover:bg-red-50"
-            >
-              <Trash2 className="w-4 h-4" />
-            </Button>
+            {negotiation.status === 'active' && (
+              <Button
+                onClick={() => {
+                  setDeleteItemId(negotiation.id);
+                  setDeleteType('negotiation');
+                }}
+                variant="outline"
+                className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                title={t("agree.cancel_negotiation")}
+              >
+                <XCircle className="w-4 h-4" />
+              </Button>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -318,16 +316,19 @@ export default function MyAgreements() {
               </Link>
             )}
 
-            <Button
-              onClick={() => {
-                setDeleteItemId(agreement.id);
-                setDeleteType('agreement');
-              }}
-              variant="outline"
-              className="text-red-600 hover:text-red-700 hover:bg-red-50"
-            >
-              <Trash2 className="w-4 h-4" />
-            </Button>
+            {agreement.status === 'completed' && (
+              <Button
+                onClick={() => {
+                  setDeleteItemId(agreement.id);
+                  setDeleteType('agreement');
+                }}
+                variant="outline"
+                className="text-gray-600 hover:text-gray-700 hover:bg-gray-50"
+                title={t("agree.remove_from_list")}
+              >
+                <EyeOff className="w-4 h-4" />
+              </Button>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -483,19 +484,20 @@ export default function MyAgreements() {
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>
-                {t("agree.cancel_title", { type: deleteType === 'negotiation' ? t("agree.negotiation") : t("agree.agreement") })}
+                {deleteType === 'negotiation' ? t("agree.decline_title") : t("agree.remove_title")}
               </AlertDialogTitle>
               <AlertDialogDescription>
-                {t("agree.cancel_confirm", { type: deleteType === 'negotiation' ? t("agree.negotiation").toLowerCase() : t("agree.agreement").toLowerCase() })}
+                {deleteType === 'negotiation' ? t("agree.decline_confirm") : t("agree.remove_confirm")}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogCancel>{t("agree.keep_it")}</AlertDialogCancel>
+              <AlertDialogCancel disabled={isConfirming}>{t("agree.keep_it")}</AlertDialogCancel>
               <AlertDialogAction
-                onClick={handleDelete}
+                onClick={handleConfirm}
+                disabled={isConfirming}
                 className="bg-red-600 hover:bg-red-700"
               >
-                {t("agree.yes_cancel", { type: deleteType === 'negotiation' ? t("agree.negotiation") : t("agree.agreement") })}
+                {deleteType === 'negotiation' ? t("agree.yes_decline") : t("agree.yes_remove")}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

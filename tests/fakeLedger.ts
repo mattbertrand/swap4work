@@ -43,6 +43,11 @@ function applyUpdate(row: Row, update: Row) {
   if (update.$set) for (const [k, v] of Object.entries(update.$set)) row[k] = v;
   if (update.$inc) for (const [k, v] of Object.entries(update.$inc)) row[k] = (Number(row[k]) || 0) + Number(v);
   if (update.$unset) for (const k of Object.keys(update.$unset)) delete row[k];
+  if (update.$addToSet) for (const [k, v] of Object.entries(update.$addToSet)) {
+    const list = Array.isArray(row[k]) ? [...row[k]] : [];
+    if (!list.includes(v)) list.push(v);
+    row[k] = list;
+  }
 }
 
 export function fakeDb() {

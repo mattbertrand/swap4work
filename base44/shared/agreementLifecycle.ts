@@ -26,27 +26,10 @@ function first(rows: Row[] | undefined | null): Row | null {
 // request/approval flow, never a silent withdrawal.
 const STARTED_STATUSES = ['locked', 'in_progress', 'ready_for_handover'];
 
-// What a member may remove from their own list, per record type. Anything live
-// stays visible until it is finished through its own lifecycle.
-const HIDE_RULES: Record<string, {
-  collection: string;
-  allowed: string[];
-  participants: (row: Row) => string[];
-  blocked: string;
-}> = {
-  agreement: {
-    collection: 'Agreement',
-    allowed: ['completed', 'cancelled', 'cancelled_mutual'],
-    participants: (row) => [row.offerer_id, row.worker_id],
-    blocked: 'This agreement is still active. Open it to cancel or finish it through the proper process.'
-  },
-  negotiation: {
-    collection: 'Negotiation',
-    allowed: ['declined', 'expired', 'closed'],
-    participants: (row) => [row.offerer_id, row.bidder_id],
-    blocked: 'This negotiation is still active and cannot be removed from your list.'
-  }
-};
+// Only a finished agreement may be removed from a member's own list. Anything
+// live has to go through its own lifecycle, so it never disappears from a list
+// while it is still in progress.
+const HIDEABLE_AGREEMENT_STATUSES = ['completed', 'cancelled', 'cancelled_mutual'];
 
 // Reads the listing's current reservation without changing it, so a caller can
 // refuse before it writes anything.
@@ -145,24 +128,30 @@ export async function withdrawAgreementProposal(
 
   if (!alreadyCancelled) {
     const now = new Date().toISOString();
-    const claim = await db.Agreement.updateMany(
-      { id: agreement.id, status: 'proposed' },
-      {
-        $set: {
-          status: 'cancelled',
-          history: [
-            ...(agreement.history || []),
-            {
-              timestamp: now,
-              actor_id: user.id,
-              actor_name: user.full_name,
-              action: 'agreement_withdrawn',
-              message: 'Agreement withdrawn before work started'
-            }
-          ]
+    let claim;
+    try {
+      claim = await db.Agreement.updateMany(
+        { id: agreement.id, status: 'proposed' },
+        {
+          $set: {
+            status: 'cancelled',
+            history: [
+              ...(agreement.history || []),
+              {
+                timestamp: now,
+                actor_id: user.id,
+                actor_name: user.full_name,
+                action: 'agreement_withdrawn',
+                message: 'Agreement withdrawn before work started'
+              }
+            ]
+          }
         }
-      }
-    );
+      );
+    } catch (e) {
+      return { status: 409, error: 'This agreement could not be withdrawn. Please try again.' };
+    }
+
     if (claim.updated !== 1) {
       // Someone confirmed the terms (locking the agreement) or another request
       // cancelled it between our read and our write.
@@ -177,10 +166,20 @@ export async function withdrawAgreementProposal(
   }
 
   if (negotiation.status === 'accepted') {
-    const closed = await db.Negotiation.updateMany(
-      { id: negotiationId, status: 'accepted' },
-      { $set: { status: 'declined' } }
-    );
+    let closed;
+    try {
+      closed = await db.Negotiation.updateMany(
+        { id: negotiationId, status: 'accepted' },
+        { $set: { status: 'declined' } }
+      );
+    } catch (e) {
+      // The agreement is already withdrawn; a retry finishes this step.
+      return {
+        status: 409,
+        error: 'The agreement was withdrawn, but the negotiation could not be updated. Reload and try again.'
+      };
+    }
+
     if (closed.updated !== 1) {
       const current = first(await db.Negotiation.filter({ id: negotiationId }));
       if (!current || current.status !== 'declined') {
@@ -258,26 +257,25 @@ export async function withdrawAgreementProposal(
   };
 }
 
-// Hides one finished record from the caller's own list. The record itself is
+// Hides one finished agreement from the caller's own list. The record itself is
 // untouched, so the other participant still sees it and no history is lost.
-export async function hideLifecycleRecord(db, user: Row, { type, id }: { type: string; id: string }) {
-  const rule = HIDE_RULES[String(type || '')];
-  if (!rule) return { status: 400, error: 'type must be agreement or negotiation' };
-
-  const collection = db[rule.collection];
-  const record = first(await collection.filter({ id }));
-  if (!record) return { status: 404, error: 'Not found' };
-  if (!rule.participants(record).includes(user.id)) {
+export async function hideAgreementFromList(db, user: Row, agreementId: string) {
+  const agreement = first(await db.Agreement.filter({ id: agreementId }));
+  if (!agreement) return { status: 404, error: 'Not found' };
+  if (agreement.offerer_id !== user.id && agreement.worker_id !== user.id) {
     return { status: 403, error: 'Forbidden' };
   }
-  if (!rule.allowed.includes(record.status)) {
-    return { status: 409, error: rule.blocked };
+  if (!HIDEABLE_AGREEMENT_STATUSES.includes(agreement.status)) {
+    return {
+      status: 409,
+      error: 'This agreement is still active. Open it to cancel or finish it through the proper process.'
+    };
   }
 
   // $addToSet keeps the other participant's own hidden flag intact when both
-  // members hide the same record at the same time.
-  const res = await collection.updateMany({ id }, { $addToSet: { hidden_for: user.id } });
-  if (res.updated !== 1) return { status: 409, error: 'This record could not be updated. Reload and try again.' };
+  // members remove the same agreement at the same time.
+  const res = await db.Agreement.updateMany({ id: agreementId }, { $addToSet: { hidden_for: user.id } });
+  if (res.updated !== 1) return { status: 409, error: 'This agreement could not be updated. Reload and try again.' };
 
-  return { result: { success: true, type, id, hidden: true } };
+  return { result: { success: true, agreement_id: agreementId, hidden: true } };
 }
