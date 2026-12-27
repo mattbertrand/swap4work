@@ -1,6 +1,7 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.52';
 import { getActiveUser } from '../../shared/moderation.ts';
 import { confirmAgreementTerms } from '../../shared/agreementConfirmation.ts';
+import { notifyAgreementWaitingConfirmation } from '../../shared/agreementConfirmationEmail.ts';
 
 // Confirms the caller's side of an agreement's terms, and locks the agreement
 // (reserving the listing and converting the negotiation) once both participants
@@ -32,6 +33,19 @@ export default async function (req) {
     });
 
     if (!result.ok) return Response.json({ error: result.error }, { status: result.httpStatus });
+
+    // The caller's confirmation persisted and the agreement is still waiting, so
+    // the other participant is the one who has to confirm now: tell them once.
+    // Best-effort, after the transition — it can never undo the confirmation,
+    // and the ledger keeps a repeat or a retry from becoming a second email.
+    // When both confirmed the agreement locked above and nothing is sent.
+    if (result.both_confirmed === false) {
+      await notifyAgreementWaitingConfirmation(base44, {
+        agreementId: result.agreement_id,
+        actorId: user.id
+      });
+    }
+
     return Response.json(result);
   } catch (err) {
     return Response.json({ error: err.message }, { status: 500 });

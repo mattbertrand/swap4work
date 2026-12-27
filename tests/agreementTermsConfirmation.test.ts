@@ -464,8 +464,10 @@ test('R: participants can still edit their own agreement records', () => {
   assert.ok(chat.includes("functions.invoke('confirmAgreementTerms'"));
 });
 
-// S. No email dispatch occurs
-test('S: the confirmation path dispatches no email', async () => {
+// S. The transition itself dispatches no email. The waiting-participant email is
+//    sent by the entry after the confirmation persisted, through the shared
+//    notifier (tests/agreementConfirmationEmail.test.ts).
+test('S: the transition module dispatches no email itself', async () => {
   const { db, entities } = setup();
   await confirmAgreementTerms(entities, { userId: ALICE, negotiationId: 'neg-1' });
   await confirmAgreementTerms(entities, { userId: BOB, negotiationId: 'neg-1' });

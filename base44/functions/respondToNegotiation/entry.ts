@@ -3,6 +3,7 @@ import { getActiveUser } from '../../shared/moderation.ts';
 import { prepareNotification } from '../../shared/notificationLocalization.ts';
 import { legacyPublicName } from '../../shared/displayName.ts';
 import { sendEventEmail } from '../../shared/email.ts';
+import { notifyAgreementWaitingConfirmation } from '../../shared/agreementConfirmationEmail.ts';
 
 // Authoritative offer actions on a negotiation: counter, accept, decline.
 //
@@ -196,6 +197,9 @@ export default async function (req) {
     // The agreement record starts here, server-side, so the accepted exchange
     // has one authoritative row with the snapshots taken at acceptance time.
     let agreement = null;
+    // Set only when this call really recorded the accepter's confirmation, so the
+    // waiting-participant email follows a persisted confirmation and nothing else.
+    let firstConfirmationRecorded = false;
     try {
       const items = await db.Item.filter({ id: negotiation.item_id });
       const item = items[0];
@@ -236,6 +240,7 @@ export default async function (req) {
             role: isOfferer ? 'offerer' : 'worker',
             confirmed_date: new Date().toISOString()
           });
+          firstConfirmationRecorded = true;
         } catch (e) {
           // Without the ledger row this first confirmation would be invisible to
           // the transition, so the display mirror is cleared and the member can
@@ -286,6 +291,17 @@ export default async function (req) {
       relatedType: 'negotiation',
       vars: { name: senderName, title: negotiation.item_title }
     });
+
+    // Acceptance counted as the accepter's confirmation, so the other member is
+    // the one who still has to confirm: tell them once. It is a separate logical
+    // email from offer_accepted above, with its own dedupe key, and it is sent
+    // only when this call actually recorded that confirmation.
+    if (agreement && firstConfirmationRecorded) {
+      await notifyAgreementWaitingConfirmation(base44, {
+        agreementId: agreement.id,
+        actorId: user.id
+      });
+    }
 
     return Response.json({
       success: true,

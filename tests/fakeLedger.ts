@@ -114,16 +114,22 @@ export function fakeDb() {
 
 // A base44-shaped client whose provider is a supplied mock. Every call is
 // recorded, so a test can prove the provider was never invoked.
-export function fakeBase44(db: any, sendEmail?: (args: any) => Promise<any>) {
+export function fakeBase44(
+  db: any,
+  sendEmail?: (args: any) => Promise<any>,
+  extraEntities: string[] = []
+) {
   const calls: any[] = [];
+  const entities: Record<string, any> = {
+    EmailDelivery: db.entity('EmailDelivery'),
+    User: db.entity('User'),
+    ModerationStatus: db.entity('ModerationStatus'),
+    BlockedUser: db.entity('BlockedUser'),
+  };
+  for (const name of extraEntities) entities[name] = db.entity(name);
   const base44 = {
     asServiceRole: {
-      entities: {
-        EmailDelivery: db.entity('EmailDelivery'),
-        User: db.entity('User'),
-        ModerationStatus: db.entity('ModerationStatus'),
-        BlockedUser: db.entity('BlockedUser'),
-      },
+      entities,
       integrations: {
         Core: {
           SendEmail: async (args: any) => {

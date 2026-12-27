@@ -232,16 +232,16 @@ const COPY: Record<string, { en: (v: Vars) => EmailCopy; es: (v: Vars) => EmailC
   agreement_confirmation: {
     en: (v) => ({
       subject: 'Your exchange is waiting for your confirmation',
-      preview: 'Confirm the details so work can begin.',
+      preview: 'Confirm the details so the exchange can start.',
       heading: 'Your exchange is waiting for your confirmation',
-      body: `Confirm the details of your exchange for "${v.title}" with ${v.name} so the work can begin. Both of you need to confirm before the agreement starts.`,
+      body: `${v.name} confirmed the details of your exchange for "${v.title}". The agreement is waiting for your confirmation, and nothing starts until you both confirm.`,
       cta_label: 'Confirm the exchange',
     }),
     es: (v) => ({
       subject: 'Tu intercambio espera tu confirmación',
-      preview: 'Confirma los detalles para que empiece el trabajo.',
+      preview: 'Confirma los detalles para que empiece el intercambio.',
       heading: 'Tu intercambio espera tu confirmación',
-      body: `Confirma los detalles de tu intercambio por «${v.title}» con ${v.name} para que el trabajo pueda comenzar. Ambos deben confirmar antes de que inicie el acuerdo.`,
+      body: `${v.name} confirmó los detalles de tu intercambio por «${v.title}». El acuerdo espera tu confirmación y nada comienza hasta que ambos confirmen.`,
       cta_label: 'Confirmar el intercambio',
     }),
   },
