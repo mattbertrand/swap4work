@@ -54,6 +54,21 @@ const PREVIEW_MEMBER_LIMIT = 500;
 const CANDIDATE_WINDOW_DAYS = 14;
 const LEDGER_LOOKBACK_DAYS = 3;
 
+// Continuation fairness and stuck-run handling.
+//
+// A continuation invocation advances exactly ONE unfinished run, and the oldest
+// eligible run always goes first, so a run interrupted on an earlier day can
+// never be starved by newer ones. A run that makes no progress backs off (so a
+// failing run steps aside for the tick and lets the next run through) and is
+// finally quarantined (needs_attention) so it stops consuming the worker at all.
+const FAILURE_BACKOFF_AFTER = 2; // consecutive no-progress attempts before backing off
+const FAILURE_QUARANTINE_AFTER = 5; // consecutive no-progress attempts before quarantine
+// The base wait is deliberately longer than the 15-minute continuation cadence:
+// equal to it, the failing run would be eligible again on the very next tick and
+// would never actually step aside for the runs behind it.
+const BACKOFF_BASE_MS = 20 * 60 * 1000;
+const BACKOFF_MAX_MS = 90 * 60 * 1000;
+
 // A lease-guarded write that matched no row means this worker no longer owns the
 // run. Every caller stops immediately: nothing is sent, no local counter is
 // treated as saved, and no cleanup runs.
@@ -321,7 +336,9 @@ async function electAndClaim(db: any, token: string, leaseEnd: string, nowIso: s
 
   const claim = await db.DigestRun.updateMany(
     { id: canonical.id, status: 'running', lease_expires_at: { $lt: nowIso } },
-    { $set: { lease_owner: token, lease_expires_at: leaseEnd, updated_at: nowIso } }
+    // last_attempt_at is stamped at claim time, so a worker that dies mid-attempt
+    // still starts the run's backoff window instead of being retried immediately.
+    { $set: { lease_owner: token, lease_expires_at: leaseEnd, last_attempt_at: nowIso, updated_at: nowIso } }
   );
   if (claim.updated !== 1) return { status: 'busy', run: canonical, duplicates };
   const fresh = pageRows(await db.DigestRun.filter({ id: canonical.id }))[0] || canonical;
@@ -353,8 +370,13 @@ async function claimRun(db, day, token, windowStart) {
         skipped: 0,
         failed: 0,
         held: 0,
+        consecutive_failures: 0,
+        needs_attention: false,
+        blocked_reason: null,
         lease_owner: token,
         lease_expires_at: leaseEnd,
+        last_attempt_at: nowIso,
+        last_progress_at: nowIso,
         started_at: nowIso,
         updated_at: nowIso,
       });
@@ -368,6 +390,128 @@ async function claimRun(db, day, token, windowStart) {
     }
   }
   return electAndClaim(db, token, leaseEnd, nowIso, runs);
+}
+
+// How long a run waits after `failures` consecutive no-progress attempts.
+// 0 or 1 → no wait; then 15 min, 30 min, 60 min (capped).
+function backoffMs(failures: number) {
+  if (failures < FAILURE_BACKOFF_AFTER) return 0;
+  return Math.min(BACKOFF_BASE_MS * 2 ** (failures - FAILURE_BACKOFF_AFTER), BACKOFF_MAX_MS);
+}
+
+/**
+ * What "the run advanced" means. Every counter that only moves when real work
+ * was committed — a staged scan page, a considered member, a delivery outcome —
+ * is included; bookkeeping fields (updated_at, lease, last_error) are not, so a
+ * run that keeps rewriting the same values is correctly read as stuck.
+ */
+function progressSignature(run) {
+  if (!run) return '';
+  return [
+    run.status === 'completed' ? 'done' : 'open',
+    run.listing_scan_done ? 1 : 0,
+    run.listing_scanned || 0,
+    run.listing_pages || 0,
+    run.candidate_count || 0,
+    run.processed || 0,
+    run.cursor_skip || 0,
+    run.cursor || '',
+  ].join('|');
+}
+
+// Oldest day first (a run interrupted earlier is never starved by a newer one);
+// then whichever waited longest; then a stable tie-break.
+function continuationOrder(a, b) {
+  const dayCmp = String(a.day || '').localeCompare(String(b.day || ''));
+  if (dayCmp !== 0) return dayCmp;
+  const aAt = String(a.last_attempt_at || '');
+  const bAt = String(b.last_attempt_at || '');
+  if (aAt !== bAt) return aAt < bAt ? -1 : 1;
+  return byCreatedAsc(a, b);
+}
+
+/**
+ * Picks the one run a continuation invocation should advance.
+ *
+ * Eligible = still running, not quarantined, no live lease held by another
+ * worker, and not inside its backoff window. Quarantined runs are returned
+ * separately so the caller can report them; they are never selected, so a run
+ * that needs a human cannot keep consuming the worker.
+ */
+async function selectContinuationTarget(db: any, nowIso: string) {
+  // Unfinished runs are one per interrupted day, so this stays a small set; the
+  // oldest 50 by day are the ones that matter for fairness.
+  const runs = pageRows(await db.DigestRun.filter({ status: 'running' }, { sort: 'day', limit: 50 }));
+  const quarantined = runs.filter((r: any) => r.needs_attention === true);
+  const now = Date.parse(nowIso);
+  const eligible: any[] = [];
+
+  for (const run of runs) {
+    if (run.needs_attention === true) continue;
+    // A live lease belongs to another worker.
+    if (run.lease_expires_at && Date.parse(run.lease_expires_at) > now) continue;
+    const wait = backoffMs(Number(run.consecutive_failures) || 0);
+    if (wait > 0 && run.last_attempt_at && Date.parse(run.last_attempt_at) + wait > now) continue;
+    eligible.push(run);
+  }
+
+  eligible.sort(continuationOrder);
+  return { run: eligible[0] || null, quarantined, eligible: eligible.length, running: runs.length };
+}
+
+/**
+ * Records what one continuation attempt achieved. This is diagnostic state only:
+ * it never touches the cursor, the scan checkpoint, the staged candidates or any
+ * delivery row, so a run's progress and its successful emails are preserved
+ * whatever this writes.
+ *
+ * Contention is not failure: when another worker holds a live lease the attempt
+ * is ignored, so a healthy run is never quarantined because of a race.
+ */
+async function recordContinuationAttempt(db: any, before: any, token: string, result: any) {
+  const runId = result?.run_id || before.id;
+  // A different row was claimed (a duplicate for the same day): that row is
+  // accounted for when it is itself selected, so nothing is written here.
+  if (runId !== before.id) return;
+
+  const after = pageRows(await db.DigestRun.filter({ id: runId }))[0];
+  if (!after) return;
+  const nowIso = new Date().toISOString();
+
+  if (after.lease_owner && after.lease_owner !== token && after.lease_expires_at && after.lease_expires_at > nowIso) {
+    return; // another worker owns the run right now
+  }
+
+  if (after.status === 'completed') {
+    await db.DigestRun.updateMany(
+      { id: runId },
+      { $set: { consecutive_failures: 0, needs_attention: false, blocked_reason: null, last_progress_at: nowIso } }
+    );
+    return;
+  }
+
+  if (progressSignature(after) !== progressSignature(before)) {
+    await db.DigestRun.updateMany(
+      { id: runId },
+      { $set: { consecutive_failures: 0, needs_attention: false, blocked_reason: null, last_progress_at: nowIso } }
+    );
+    return;
+  }
+
+  const failures = (Number(after.consecutive_failures) || 0) + 1;
+  const reason = String(result?.stopped || result?.skipped || 'no_progress').slice(0, 60);
+  await db.DigestRun.updateMany(
+    { id: runId },
+    {
+      $set: {
+        consecutive_failures: failures,
+        last_attempt_at: nowIso,
+        ...(failures >= FAILURE_QUARANTINE_AFTER
+          ? { needs_attention: true, blocked_reason: `no_progress_after_${failures}_attempts:${reason}` }
+          : {}),
+      },
+    }
+  );
 }
 
 /**
@@ -528,9 +672,18 @@ async function confirmCompleted(db: any, runId: string) {
 }
 
 /**
- * Runs (or resumes) one Pacific day's digest. Returns a plain result object.
+ * Runs one Pacific day's digest, or continues the day the caller selected.
+ * Internal: go through runDailyDigest, which owns continuation selection and
+ * failure accounting.
  */
-export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; windowDays?: number; resumeOnly?: boolean } = {}) {
+async function attemptDigest(base44: any, opts: {
+  dryRun?: boolean;
+  windowDays?: number;
+  resumeOnly?: boolean;
+  targetDay?: string;
+  targetWindowStart?: string | null;
+  token?: string;
+} = {}) {
   const db = base44.asServiceRole.entities;
   const windowDays = Math.min(Math.max(Number(opts.windowDays) || CANDIDATE_WINDOW_DAYS, 1), 90);
   const freshWindowStart = new Date(Date.now() - windowDays * 86400000).toISOString();
@@ -553,23 +706,19 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
     return preview(base44, db, scan.candidates, day);
   }
 
-  const token = newToken();
+  const token = opts.token || newToken();
   let claim;
   if (opts.resumeOnly === true) {
-    // Continue the newest unfinished run, whichever Pacific day it belongs to,
-    // and never create one: only the daily workflow starts a run, so a late or
-    // next-day resume can never begin a second daily digest.
-    const unfinished = pageRows(
-      await db.DigestRun.filter({ status: 'running' }, { sort: '-day', limit: 1 })
-    );
-    const target = unfinished[0];
-    if (!target) return { success: true, skipped: 'nothing_to_resume', has_more: false };
-    claim = await claimRun(db, target.day, token, target.window_start || freshWindowStart);
+    // Continue exactly the Pacific day the caller selected (the oldest eligible
+    // run), and never create one: only the daily workflow starts a run, so a
+    // late or next-day resume can never begin a second daily digest.
+    if (!opts.targetDay) return { success: true, skipped: 'nothing_to_resume', has_more: false };
+    claim = await claimRun(db, opts.targetDay, token, opts.targetWindowStart || freshWindowStart);
   } else {
     claim = await claimRun(db, pacificDay(), token, freshWindowStart);
   }
 
-  const day = claim.run?.day || pacificDay();
+  const day = claim.run?.day || opts.targetDay || pacificDay();
   const runId = claim.run?.id || null;
 
   if (claim.status === 'completed') {
@@ -946,4 +1095,66 @@ export async function runDailyDigest(base44: any, opts: { dryRun?: boolean; wind
     has_more: hasMore,
     last_error: lastError,
   };
+}
+
+/**
+ * The digest entry point.
+ *
+ * The daily workflow starts a run; every continuation invocation advances
+ * exactly one unfinished run. Selection is oldest-first, so a run interrupted on
+ * an earlier day is never starved by newer ones, and a run that repeatedly makes
+ * no progress backs off — letting the next eligible run through — and is finally
+ * quarantined (needs_attention) so it stops consuming the worker at all.
+ *
+ * Nothing here resets, discards or completes an incomplete run: a quarantined
+ * run keeps its cursor, scan checkpoint, staged candidates and delivery ledger
+ * rows, so clearing `needs_attention` and `consecutive_failures` resumes it
+ * exactly where it stopped.
+ */
+export async function runDailyDigest(base44: any, opts: {
+  dryRun?: boolean;
+  windowDays?: number;
+  resumeOnly?: boolean;
+} = {}) {
+  if (opts.dryRun === true || opts.resumeOnly !== true) return attemptDigest(base44, opts);
+
+  const db = base44.asServiceRole.entities;
+  const nowIso = new Date().toISOString();
+  const selection = await selectContinuationTarget(db, nowIso);
+  const quarantined = selection.quarantined
+    .map((r) => ({ day: r.day, reason: r.blocked_reason || 'needs_attention' }))
+    .slice(0, 10);
+  const report = {
+    unfinished_runs: selection.running,
+    ...(quarantined.length ? { quarantined_runs: quarantined } : {}),
+  };
+
+  if (!selection.run) {
+    // Idling is correct when every unfinished run is either held by another
+    // worker, inside its backoff window, or waiting for a human.
+    return {
+      success: true,
+      skipped: selection.running ? 'no_eligible_run' : 'nothing_to_resume',
+      has_more: false,
+      ...report,
+    };
+  }
+
+  const before = selection.run;
+  const token = newToken();
+  const result = await attemptDigest(base44, {
+    windowDays: opts.windowDays,
+    resumeOnly: true,
+    targetDay: before.day,
+    targetWindowStart: before.window_start || null,
+    token,
+  });
+
+  try {
+    await recordContinuationAttempt(db, before, token, result);
+  } catch (e) {
+    // Diagnostics only: accounting can never change what was delivered.
+  }
+
+  return { ...result, eligible_runs: selection.eligible, ...report };
 }

@@ -16,7 +16,7 @@
       "ends_after_count": null
     }
   },
-  "description": "Every 15 minutes, finishes the newest daily digest run that stopped partway through, on whatever Pacific day it belongs to. It only resumes a run whose lease has lapsed and it never starts a run, so a late or next-day resume cannot begin a second daily digest and nobody gets the digest twice.",
+  "description": "Every 15 minutes, finishes the oldest daily digest run that stopped partway through, on whatever Pacific day it belongs to, so an interrupted run is never starved by newer ones. A run that keeps failing with no progress backs off, then waits as quarantined until an administrator clears it. It only resumes a run whose lease has lapsed and it never starts a run, so a late or next-day resume cannot begin a second daily digest and nobody gets the digest twice.",
   "name": "Resume Daily Digest",
   "definition": {
     "document": {

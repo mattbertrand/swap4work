@@ -113,6 +113,30 @@
     "last_error": {
       "type": "string",
       "description": "Short description of the most recent recoverable problem (never message bodies or personal content)"
+    },
+    "consecutive_failures": {
+      "type": "integer",
+      "default": 0,
+      "description": "Continuation attempts since this run last made progress. Reset to 0 whenever a checkpoint or member advances. Drives the backoff and the quarantine."
+    },
+    "last_attempt_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the most recent continuation attempt on this run began. Stamped at claim time so a worker that dies mid-attempt still starts the backoff window."
+    },
+    "last_progress_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When this run last advanced a checkpoint or processed a member"
+    },
+    "needs_attention": {
+      "type": "boolean",
+      "default": false,
+      "description": "Quarantined: the continuation worker no longer selects this run. Set after repeated attempts with no progress. Clear it (with consecutive_failures) once the cause is fixed and the run resumes from its own checkpoints."
+    },
+    "blocked_reason": {
+      "type": "string",
+      "description": "Why the run was quarantined, for example 'no_progress_after_5_attempts:run_conflict'"
     }
   },
   "required": [
