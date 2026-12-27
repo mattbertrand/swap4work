@@ -17,6 +17,13 @@
 // check cannot be detected. Exactly-once delivery would need a platform-enforced
 // unique index (or an atomic create-if-absent) on dedupe_key.
 //
+// A claim is owned through its `claim_token`. The token is minted inside the
+// conditional update that acquires the claim, and EVERY later write — the
+// dispatch marker, a success, a refusal, an error, a hold, recovery — matches on
+// id + status + token, so a worker whose lease expired and whose row was taken
+// over matches no row and changes nothing. A zero-row update means ownership is
+// gone and the worker stops; it never falls back to writing by id.
+//
 // The provider has no documented idempotency key, so acceptance cannot be
 // reconciled. A thrown provider error is therefore AMBIGUOUS: the message may
 // have been accepted. Ambiguous rows are held for an administrator and are
@@ -372,7 +379,8 @@ async function retireDuplicateRow(db: any, row: any) {
   if (!row || isRetired(row)) return false;
   if (row.status !== 'pending' && row.status !== 'failed') return false;
   const res = await db.EmailDelivery.updateMany(
-    { id: row.id, status: row.status },
+    // Never retire a row that may already have reached the provider.
+    { id: row.id, status: row.status, send_state: { $ne: 'dispatched' } },
     { $set: { status: 'skipped', outcome: 'suppressed', skip_reason: 'duplicate', hold_reason: null } }
   );
   return res.updated === 1;
@@ -469,48 +477,95 @@ export async function claimDelivery(db: any, spec: {
     for (const other of rows.filter((r: any) => r.id !== row.id)) await retireDuplicateRow(db, other);
   }
 
+  // One conditional update acquires the claim: it only matches the status this
+  // worker observed, so of two workers racing for the same row exactly one gets
+  // `updated: 1`. The winner receives a fresh token that identifies it as the
+  // owner for every later write; the loser owns nothing and must stop.
   const observedStatus = row.status;
-  const claim = await db.EmailDelivery.updateMany(
-    { id: row.id, status: observedStatus },
-    {
-      $set: {
-        status: 'processing',
-        send_state: 'claimed',
-        claim_token: newToken(),
-        claimed_at: nowIso,
-        claim_expires_at: new Date(Date.now() + CLAIM_LEASE_MS).toISOString(),
-        last_attempt_at: nowIso,
-        skip_reason: null,
-      },
-      $inc: { attempts: 1 },
-    }
-  );
+  const token = newToken();
+  const claimedAt = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + CLAIM_LEASE_MS).toISOString();
+  const claimQuery: Record<string, any> = {
+    id: row.id,
+    status: observedStatus,
+    // A row that already reached the provider is ambiguous, never re-claimable.
+    send_state: { $ne: 'dispatched' },
+  };
+  // Taking over an abandoned claim is only allowed once its lease has expired,
+  // so a live worker's claim can never be stolen from under it.
+  if (observedStatus === 'processing') claimQuery.claim_expires_at = { $lt: nowIso };
+
+  const claim = await db.EmailDelivery.updateMany(claimQuery, {
+    $set: {
+      status: 'processing',
+      send_state: 'claimed',
+      claim_token: token,
+      claimed_at: claimedAt,
+      claim_expires_at: expiresAt,
+      last_attempt_at: nowIso,
+      skip_reason: null,
+    },
+    $inc: { attempts: 1 },
+  });
   if (claim.updated !== 1) return { claimed: false, reason: 'lost_claim' };
   return {
     claimed: true,
-    row: { ...row, status: 'processing', send_state: 'claimed', attempts: (row.attempts || 0) + 1 },
+    row: {
+      ...row,
+      status: 'processing',
+      send_state: 'claimed',
+      claim_token: token,
+      claimed_at: claimedAt,
+      claim_expires_at: expiresAt,
+      attempts: (row.attempts || 0) + 1,
+    },
   };
 }
 
 /**
- * Durable marker written immediately before the provider call. If it cannot be
- * written, the row was recovered by another worker and the send must not happen.
+ * The pre-dispatch ownership gate, written immediately before the provider call.
+ *
+ * The marker is only accepted when this worker still owns the row: same id, the
+ * same claim token it was given at claim time, still `processing` (so the row is
+ * still eligible for dispatch), a lease that has not expired, and no earlier
+ * dispatch marker. The check and the write are one conditional update, so a
+ * worker whose claim was replaced can never mark the row as dispatched.
+ *
+ * Returns false when ownership could not be confirmed — the caller must then
+ * send nothing.
  */
 export async function markDispatched(db: any, row: any) {
+  if (!row?.id || !row?.claim_token) return false;
   const res = await db.EmailDelivery.updateMany(
-    { id: row.id, status: 'processing' },
+    {
+      id: row.id,
+      status: 'processing',
+      claim_token: row.claim_token,
+      claim_expires_at: { $gt: new Date().toISOString() },
+      send_state: { $ne: 'dispatched' },
+    },
     { $set: { send_state: 'dispatched', send_started_at: new Date().toISOString() } }
   );
   return res.updated === 1;
 }
 
-// Every finish is guarded by the `processing` status, so a worker whose row was
-// already recovered (and moved on) can never overwrite the newer result.
+/**
+ * Every write that ends a claim is guarded by the id, the `processing` status and
+ * the claim token the worker was given. A worker whose lease expired and whose
+ * row was reclaimed (or recovered) by someone else therefore matches no row, its
+ * update changes nothing, and it must stop — it can never overwrite the newer
+ * owner's status, timestamps, attempt count or error details.
+ *
+ * The lease itself is deliberately not re-required here: a provider call that ran
+ * past the lease still holds the token, and recording its real outcome is better
+ * than losing it. Only a replaced token or a moved status ends ownership.
+ */
 function finishQuery(row: any) {
-  return { id: row.id, status: 'processing' };
+  return { id: row.id, status: 'processing', claim_token: row.claim_token };
 }
 
 export async function finishSent(db: any, row: any) {
+  if (!row?.id || !row?.claim_token) return false;
   const res = await db.EmailDelivery.updateMany(finishQuery(row), {
     $set: {
       status: 'sent',
@@ -527,6 +582,7 @@ export async function finishSent(db: any, row: any) {
 }
 
 export async function finishSkipped(db: any, row: any, reason: string, outcome = 'permanent') {
+  if (!row?.id || !row?.claim_token) return false;
   const res = await db.EmailDelivery.updateMany(finishQuery(row), {
     $set: { status: 'skipped', outcome, skip_reason: reason, hold_reason: null },
     $unset: { claim_token: '', claim_expires_at: '' },
@@ -535,6 +591,7 @@ export async function finishSkipped(db: any, row: any, reason: string, outcome =
 }
 
 export async function finishRetryable(db: any, row: any, errorCode: string, errorMessage: string) {
+  if (!row?.id || !row?.claim_token) return false;
   const res = await db.EmailDelivery.updateMany(finishQuery(row), {
     $set: {
       status: 'failed',
@@ -549,9 +606,11 @@ export async function finishRetryable(db: any, row: any, errorCode: string, erro
 
 /**
  * The provider call threw: it may or may not have accepted the message. The row
- * is held for an administrator and is never resent automatically.
+ * is held for an administrator and is never resent automatically. The hold is
+ * only written by the worker that still owns the claim.
  */
 export async function finishAmbiguous(db: any, row: any, err: any, holdReason: string) {
+  if (!row?.id || !row?.claim_token) return false;
   const res = await db.EmailDelivery.updateMany(finishQuery(row), {
     $set: {
       status: 'held',
@@ -570,17 +629,22 @@ export async function finishAmbiguous(db: any, row: any, err: any, holdReason: s
  * success:false means the provider did not send, so it is safe to classify.
  */
 export async function recordProviderResult(db: any, row: any, res: any) {
+  // The outcome is only recorded by the worker that still owns the claim. When
+  // the guarded write matches no row the claim is gone (expired lease reclaimed,
+  // or the row already moved on), so the newer state is left untouched and the
+  // late result is reported as lost ownership rather than as a send.
+  const lost = { status: 'skipped', reason: 'lost_claim' };
   if (res && res.success === false) {
     const reason = String(res.reason || 'refused');
     if (TRANSIENT_REFUSALS.has(reason)) {
-      await finishRetryable(db, row, reason, `provider declined: ${reason}`);
-      return { status: 'failed', reason };
+      const recorded = await finishRetryable(db, row, reason, `provider declined: ${reason}`);
+      return recorded ? { status: 'failed', reason } : lost;
     }
-    await finishSkipped(db, row, reason, 'permanent');
-    return { status: 'skipped', reason };
+    const recorded = await finishSkipped(db, row, reason, 'permanent');
+    return recorded ? { status: 'skipped', reason } : lost;
   }
-  await finishSent(db, row);
-  return { status: 'sent' };
+  const recorded = await finishSent(db, row);
+  return recorded ? { status: 'sent' } : lost;
 }
 
 /**
@@ -598,8 +662,19 @@ export async function recoverStaleClaims(db: any, limit = 25) {
   let held = 0;
   for (const row of pageRows(page)) {
     const dispatched = row.send_state === 'dispatched';
+    // Recovery is itself a conditional write against the claim it observed: the
+    // same status, the same token and the same dispatch marker, with the lease
+    // still expired at write time. A row that was reclaimed or advanced since the
+    // read therefore matches nothing and keeps its newer claim untouched.
+    const recoveryQuery: Record<string, any> = {
+      id: row.id,
+      status: 'processing',
+      claim_expires_at: { $lt: nowIso },
+      send_state: row.send_state || { $exists: false },
+    };
+    if (row.claim_token) recoveryQuery.claim_token = row.claim_token;
     const res = await db.EmailDelivery.updateMany(
-      { id: row.id, status: 'processing' },
+      recoveryQuery,
       dispatched
         ? {
             $set: {
@@ -692,7 +767,10 @@ export async function deliverTemplate(base44: any, spec: {
       variables: spec.variables,
     });
   } catch (err) {
-    await finishAmbiguous(db, row, err, 'provider_outcome_unknown');
+    // Ambiguous outcome: held for an administrator, never resent automatically —
+    // and only when this worker still owns the claim.
+    const recorded = await finishAmbiguous(db, row, err, 'provider_outcome_unknown');
+    if (!recorded) return { status: 'skipped', reason: 'lost_claim', delivery_id: row.id };
     return { status: 'held', reason: 'provider_outcome_unknown', delivery_id: row.id };
   }
   const result = await recordProviderResult(db, row, res);
@@ -785,27 +863,51 @@ export async function retryDelivery(base44: any, row: any) {
   const loaded = await loadEmailRecipient(db, row.user_id);
   if (!loaded.user) return { status: 'skipped', reason: loaded.reason };
   if (!preferenceAllows(loaded.user, row.category)) {
-    await db.EmailDelivery.update(row.id, { status: 'skipped', outcome: 'suppressed', skip_reason: 'preference' });
+    // Conditional, never a bare write by id: a row another worker has since
+    // claimed or finished keeps its newer state.
+    await db.EmailDelivery.updateMany(
+      { id: row.id, status: 'failed', outcome: 'retryable' },
+      { $set: { status: 'skipped', outcome: 'suppressed', skip_reason: 'preference' } }
+    );
     return { status: 'skipped', reason: 'preference' };
   }
 
+  // Same conditional acquisition as a first claim: only the worker that flips
+  // `failed/retryable` to `processing` owns the retry, and it receives the token
+  // every later write is guarded by.
   const nowIso = new Date().toISOString();
+  const token = newToken();
+  const claimedAt = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + CLAIM_LEASE_MS).toISOString();
   const claim = await db.EmailDelivery.updateMany(
-    { id: row.id, status: 'failed', outcome: 'retryable' },
+    {
+      id: row.id,
+      status: 'failed',
+      outcome: 'retryable',
+      send_state: { $ne: 'dispatched' },
+    },
     {
       $set: {
         status: 'processing',
         send_state: 'claimed',
-        claim_token: newToken(),
-        claimed_at: nowIso,
-        claim_expires_at: new Date(Date.now() + CLAIM_LEASE_MS).toISOString(),
+        claim_token: token,
+        claimed_at: claimedAt,
+        claim_expires_at: expiresAt,
         last_attempt_at: nowIso,
       },
       $inc: { attempts: 1 },
     }
   );
   if (claim.updated !== 1) return { status: 'skipped', reason: 'not_claimed' };
-  const claimed = { ...row, status: 'processing', send_state: 'claimed', attempts: (row.attempts || 0) + 1 };
+  const claimed = {
+    ...row,
+    status: 'processing',
+    send_state: 'claimed',
+    claim_token: token,
+    claimed_at: claimedAt,
+    claim_expires_at: expiresAt,
+    attempts: (row.attempts || 0) + 1,
+  };
 
   if (!(await verifyEventOwnership(db, claimed))) {
     await finishRetryable(db, claimed, 'ownership_unconfirmed', 'another delivery row for this event could still send');
@@ -829,7 +931,8 @@ export async function retryDelivery(base44: any, row: any) {
           variables: payload.template.variables || {},
         });
   } catch (err) {
-    await finishAmbiguous(db, claimed, err, 'provider_outcome_unknown');
+    const recorded = await finishAmbiguous(db, claimed, err, 'provider_outcome_unknown');
+    if (!recorded) return { status: 'skipped', reason: 'lost_claim' };
     return { status: 'held', reason: 'provider_outcome_unknown' };
   }
   return recordProviderResult(db, claimed, res);
